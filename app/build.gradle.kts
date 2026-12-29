@@ -11,8 +11,8 @@ android {
         applicationId = "com.autobot.wordsearch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "7.2"
+        versionCode = 12
+        versionName = "7.3"
     }
 
     buildTypes {
