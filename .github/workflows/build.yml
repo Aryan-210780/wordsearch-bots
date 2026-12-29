@@ -12,29 +12,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Download Offline English Dictionaries
-        run: |
-          mkdir -p app/src/main/assets
-          # Main puzzle dictionary (ENABLE1 ~172k valid Scrabble/word-search words)
-          if curl -fsSL https://raw.githubusercontent.com/dolph/dictionary/master/enable1.txt -o /tmp/enable1.txt; then
-            grep -E '^[a-zA-Z]{3,14}$' /tmp/enable1.txt | tr 'a-z' 'A-Z' | sort -u > app/src/main/assets/words.txt
-          elif curl -fsSL https://raw.githubusercontent.com/dwyl/english-words/master/words_alpha.txt -o /tmp/words_alpha.txt; then
-            tr -d '\r' < /tmp/words_alpha.txt | grep -E '^[a-zA-Z]{3,14}$' | tr 'a-z' 'A-Z' | sort -u > app/src/main/assets/words.txt
-          else
-            sudo apt-get update -qq && sudo apt-get install -y -qq wamerican
-            grep -E '^[a-zA-Z]{3,14}$' /usr/share/dict/american-english | tr 'a-z' 'A-Z' | sort -u > app/src/main/assets/words.txt
-          fi
-
-          # Common words list (20k frequency list for instant priority boost)
-          if curl -fsSL https://raw.githubusercontent.com/first20hours/google-10000-english/master/20k.txt -o /tmp/common20k.txt; then
-            tr -d '\r' < /tmp/common20k.txt | grep -E '^[a-zA-Z]{3,14}$' | tr 'a-z' 'A-Z' | sort -u > app/src/main/assets/common_words.txt
-          else
-            touch app/src/main/assets/common_words.txt
-          fi
-
-          echo "Main dictionary words: $(wc -l < app/src/main/assets/words.txt)"
-          echo "Common dictionary words: $(wc -l < app/src/main/assets/common_words.txt)"
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

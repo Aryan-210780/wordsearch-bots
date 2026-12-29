@@ -25,48 +25,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var tvStatus: TextView
-    private lateinit var tvDictStatus: TextView
+    private lateinit var tvKeyStatus: TextView
     private lateinit var btnCapture: Button
+    private lateinit var btnTestKey: Button
+    private lateinit var etApiKeys: EditText
     private lateinit var etPackage: EditText
     private lateinit var etLoadWait: EditText
-    private lateinit var etSwipeMs: EditText
     private lateinit var cbTurbo: CheckBox
-    private lateinit var cbAutoSweep: CheckBox
+    private lateinit var cbAutoRestart: CheckBox
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         tvStatus = findViewById(R.id.tvStatus)
-        tvDictStatus = findViewById(R.id.tvDictStatus)
+        tvKeyStatus = findViewById(R.id.tvKeyStatus)
         btnCapture = findViewById(R.id.btnCapture)
+        btnTestKey = findViewById(R.id.btnTestKey)
+        etApiKeys = findViewById(R.id.etApiKeys)
         etPackage = findViewById(R.id.etPackage)
         etLoadWait = findViewById(R.id.etLoadWait)
-        etSwipeMs = findViewById(R.id.etSwipeMs)
         cbTurbo = findViewById(R.id.cbTurbo)
-        cbAutoSweep = findViewById(R.id.cbAutoSweep)
+        cbAutoRestart = findViewById(R.id.cbAutoRestart)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             btnCapture.visibility = View.GONE
         }
 
-        DictionaryManager.init(this) {
-            runOnUiThread {
-                val count = DictionaryManager.wordCount()
-                tvDictStatus.text = if (count > 0) {
-                    "Dictionary: %,d words ready (Offline)".format(count)
-                } else {
-                    "Dictionary: Not bundled (fallback mode)"
-                }
-            }
-        }
-
         val prefs = getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
+        etApiKeys.setText(prefs.getString("gemini_keys", ""))
         etPackage.setText(prefs.getString("pkg", "in.playsimple.wordsearch"))
         etLoadWait.setText(prefs.getInt("load_wait", 5).toString())
-        etSwipeMs.setText(prefs.getInt("swipe_ms", 200).toString())
         cbTurbo.isChecked = prefs.getBoolean("turbo_mode", true)
-        cbAutoSweep.isChecked = prefs.getBoolean("auto_sweep", true)
+        cbAutoRestart.isChecked = prefs.getBoolean("auto_restart", true)
 
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -79,22 +70,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
+            val rawKeys = etApiKeys.text.toString().trim()
             val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
             val wait = etLoadWait.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 5
-            val swipe = etSwipeMs.text.toString().toIntOrNull()?.coerceIn(100, 800) ?: 200
             prefs.edit()
+                .putString("gemini_keys", rawKeys)
                 .putString("pkg", pkg)
                 .putInt("load_wait", wait)
-                .putInt("swipe_ms", swipe)
                 .putBoolean("turbo_mode", cbTurbo.isChecked)
-                .putBoolean("auto_sweep", cbAutoSweep.isChecked)
+                .putBoolean("auto_restart", cbAutoRestart.isChecked)
                 .apply()
-            Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
+            updateStatus()
+            val count = GeminiClient.parseKeys(rawKeys).size
+            Toast.makeText(this, "Saved! ($count valid Gemini key)", Toast.LENGTH_SHORT).show()
+        }
+
+        btnTestKey.setOnClickListener {
+            val rawKeys = etApiKeys.text.toString().trim()
+            btnTestKey.isEnabled = false
+            btnTestKey.text = "Testing..."
+            Thread {
+                val msg = GeminiClient.testFirstKeySync(rawKeys)
+                runOnUiThread {
+                    btnTestKey.isEnabled = true
+                    btnTestKey.text = "Test Key"
+                    tvKeyStatus.text = msg
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }.start()
         }
 
         findViewById<Button>(R.id.btnLaunchGame).setOnClickListener {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !ScreenCaptureService.isReady) {
                 Toast.makeText(this, "Pehle Step 2 (Screen Capture) allow karein!", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (GeminiClient.getKeys(this).isEmpty()) {
+                Toast.makeText(this, "Pehle Gemini API key paste karke Save karein!", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
@@ -134,8 +146,15 @@ class MainActivity : AppCompatActivity() {
         val accOn = isAccessibilityEnabled()
         val needCap = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
         val capOn = !needCap || ScreenCaptureService.isReady
+        val keyCount = GeminiClient.getKeys(this).size
 
-        if (accOn && capOn) {
+        tvKeyStatus.text = if (keyCount > 0) {
+            "Gemini Keys: $keyCount valid key(s) ready"
+        } else {
+            "Gemini Keys: 0 saved (AIza... key daalein)"
+        }
+
+        if (accOn && capOn && keyCount > 0) {
             tvStatus.text = "Status: READY (Sab ON hai)"
             tvStatus.setTextColor(Color.parseColor("#059669"))
         } else if (!accOn && !capOn) {
@@ -144,8 +163,11 @@ class MainActivity : AppCompatActivity() {
         } else if (!accOn) {
             tvStatus.text = "Status: Accessibility OFF (Step 1 ON karein)"
             tvStatus.setTextColor(Color.parseColor("#DC2626"))
-        } else {
+        } else if (!capOn) {
             tvStatus.text = "Status: Screen Capture OFF (Step 2 ON karein)"
+            tvStatus.setTextColor(Color.parseColor("#D97706"))
+        } else {
+            tvStatus.text = "Status: Gemini API Key missing"
             tvStatus.setTextColor(Color.parseColor("#D97706"))
         }
     }

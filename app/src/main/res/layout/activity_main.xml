@@ -23,8 +23,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v6.0 Pure Offline Dictionary • No AI • No Limits"
-            android:textColor="#059669"
+            android:text="v7.0 Gemini-Only • Multi-Key Auto Rotate • Exact Swipe"
+            android:textColor="#2563EB"
             android:textSize="13sp"
             android:textStyle="bold" />
 
@@ -47,11 +47,11 @@
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/tvDictStatus"
+                android:id="@+id/tvKeyStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Dictionary: Loading..."
+                android:text="Gemini Keys: 0 saved"
                 android:textColor="#475569"
                 android:textSize="12sp" />
 
@@ -101,7 +101,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Settings"
+                android:text="Gemini API Keys (Google AI Studio)"
                 android:textColor="#0F172A"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -109,7 +109,56 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="4dp"
+                android:text="Har line me 1 AIza... key paste karo. 429 aane par app khud agli key aur model par switch karega."
+                android:textColor="#64748B"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etApiKeys"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="top|start"
+                android:hint="AIzaSy...\nAIzaSy..."
+                android:inputType="textMultiLine"
+                android:minLines="4"
+                android:maxLines="8"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnTestKey"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#0284C7"
+                    android:text="Test Key"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+
+                <Button
+                    android:id="@+id/btnSave"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:backgroundTint="#0F172A"
+                    android:text="Save Settings"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
                 android:text="Game Package Name"
                 android:textColor="#334155"
                 android:textSize="12sp" />
@@ -125,8 +174,8 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Game Load Wait (seconds, reopen ke baad — 4-6 best)"
+                android:layout_marginTop="8dp"
+                android:text="Game Load Wait (seconds, reopen ke baad)"
                 android:textColor="#334155"
                 android:textSize="12sp" />
 
@@ -138,61 +187,26 @@
                 android:text="5"
                 android:textSize="14sp" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Normal Swipe Speed (ms, Turbo off hone par)"
-                android:textColor="#334155"
-                android:textSize="12sp" />
-
-            <EditText
-                android:id="@+id/etSwipeMs"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="number"
-                android:text="200"
-                android:textSize="14sp" />
-
             <CheckBox
                 android:id="@+id/cbTurbo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="10dp"
                 android:checked="true"
-                android:text="Turbo Speed Mode (fastest swipes &amp; instant check)"
+                android:text="Fast Swipe Mode (130ms swipe)"
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
 
             <CheckBox
-                android:id="@+id/cbAutoSweep"
+                android:id="@+id/cbAutoRestart"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="4dp"
                 android:checked="true"
-                android:text="Smart Sweep Backup (rare OCR glitch fallback)"
+                android:text="Level complete par game close-reopen karo (ad skip)"
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/btnSave"
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="14dp"
-                android:backgroundTint="#334155"
-                android:text="Save Settings"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
         </LinearLayout>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:lineSpacingExtra="3dp"
-            android:text="Kaise kaam karta hai:\n• 100% Offline — koi API key, internet ya daily limit nahi.\n• Text levels, Photo-clue levels (jaise Dog Breeds), aur Hidden Coin levels (jaise Level 39) teeno built-in 1,70,000+ English dictionary se milliseconds me solve hote hain.\n• Sabse lambe aur unhighlighted (white) words pehle swipe hote hain.\n• Raat bhar chalane ke liye brightness 0% aur charger laga kar chhodna."
-            android:textColor="#475569"
-            android:textSize="12sp" />
 
     </LinearLayout>
 </ScrollView>
