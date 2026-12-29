@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Offline ML Kit OCR • Auto Swipe • Auto Close &amp; Reopen"
+            android:text="Android 8–14 • Offline ML Kit OCR • Auto Swipe"
             android:textColor="#64748B"
             android:textSize="13sp" />
 
@@ -57,12 +57,23 @@
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnLaunchGame"
+                android:id="@+id/btnCapture"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="#2563EB"
+                android:text="2. Screen Capture Allow Karo (Android 10)"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnLaunchGame" 
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="10dp"
                 android:backgroundTint="#0F172A"
-                android:text="2. Game Open Karo"
+                android:text="3. Game Open Karo"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
                 android:textStyle="bold" />

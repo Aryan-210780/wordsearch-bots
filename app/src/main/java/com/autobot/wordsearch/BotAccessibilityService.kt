@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
@@ -168,32 +169,43 @@ class BotAccessibilityService : AccessibilityService() {
         isBusy = true
         updateButtonText("■ SCAN...")
 
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            mainExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    val bmp = try {
-                        Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                            ?.copy(Bitmap.Config.ARGB_8888, false)
-                    } finally {
-                        screenshot.hardwareBuffer.close()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val bmp = try {
+                            Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                ?.copy(Bitmap.Config.ARGB_8888, false)
+                        } finally {
+                            screenshot.hardwareBuffer.close()
+                        }
+                        if (bmp == null || !isRunning) {
+                            isBusy = false
+                            scheduleNext(2000)
+                            return
+                        }
+                        processBitmap(bmp)
                     }
-                    if (bmp == null || !isRunning) {
-                        isBusy = false
-                        scheduleNext(2000)
-                        return
-                    }
-                    processBitmap(bmp)
-                }
 
-                override fun onFailure(errorCode: Int) {
-                    isBusy = false
-                    updateButtonText("■ RETRY")
-                    scheduleNext(2000)
+                    override fun onFailure(errorCode: Int) {
+                        isBusy = false
+                        updateButtonText("■ RETRY")
+                        scheduleNext(2000)
+                    }
                 }
+            )
+        } else {
+            val bmp = ScreenCaptureService.captureBitmap()
+            if (bmp == null || !isRunning) {
+                isBusy = false
+                updateButtonText(if (ScreenCaptureService.isReady) "■ WAIT..." else "■ NO CAP")
+                scheduleNext(1500)
+                return
             }
-        )
+            processBitmap(bmp)
+        }
     }
 
     private fun processBitmap(bitmap: Bitmap) {
