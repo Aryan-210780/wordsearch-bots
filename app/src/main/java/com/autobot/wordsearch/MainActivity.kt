@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
@@ -28,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPackage: EditText
     private lateinit var etLoadWait: EditText
     private lateinit var etSwipeMs: EditText
+    private lateinit var cbAutoSweep: CheckBox
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,15 +40,17 @@ class MainActivity : AppCompatActivity() {
         etPackage = findViewById(R.id.etPackage)
         etLoadWait = findViewById(R.id.etLoadWait)
         etSwipeMs = findViewById(R.id.etSwipeMs)
+        cbAutoSweep = findViewById(R.id.cbAutoSweep)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             btnCapture.visibility = View.GONE
         }
 
         val prefs = getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
-        etPackage.setText(prefs.getString("pkg", "com.playsimple.wordsearch"))
+        etPackage.setText(prefs.getString("pkg", "in.playsimple.wordsearch"))
         etLoadWait.setText(prefs.getInt("load_wait", 6).toString())
         etSwipeMs.setText(prefs.getInt("swipe_ms", 320).toString())
+        cbAutoSweep.isChecked = prefs.getBoolean("auto_sweep", true)
 
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -59,13 +63,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
-            val pkg = etPackage.text.toString().trim().ifEmpty { "com.playsimple.wordsearch" }
+            val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
             val wait = etLoadWait.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 6
             val swipe = etSwipeMs.text.toString().toIntOrNull()?.coerceIn(150, 800) ?: 320
             prefs.edit()
                 .putString("pkg", pkg)
                 .putInt("load_wait", wait)
                 .putInt("swipe_ms", swipe)
+                .putBoolean("auto_sweep", cbAutoSweep.isChecked)
                 .apply()
             Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
         }
@@ -75,7 +80,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Pehle Step 2 (Screen Capture) allow karein!", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val pkg = etPackage.text.toString().trim().ifEmpty { "com.playsimple.wordsearch" }
+            val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
             val intent = packageManager.getLaunchIntentForPackage(pkg)
             if (intent != null) {
                 startActivity(intent)

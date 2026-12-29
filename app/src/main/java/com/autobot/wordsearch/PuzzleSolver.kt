@@ -1,19 +1,33 @@
 package com.autobot.wordsearch
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PointF
+import android.graphics.Rect
 import com.google.mlkit.vision.text.Text
 import kotlin.math.abs
 
 data class SwipeMove(val word: String, val x1: Float, val y1: Float, val x2: Float, val y2: Float)
 data class GridCell(val ch: Char, val cx: Float, val cy: Float)
+data class SolveResult(
+    val moves: List<SwipeMove>,
+    val unsolvedWords: List<String>,
+    val gridDetected: Boolean,
+    val rowCenters: List<Float>,
+    val colCenters: List<Float>
+)
 
 object PuzzleSolver {
 
     private val DIRS = arrayOf(
-        intArrayOf(0, 1), intArrayOf(0, -1),
-        intArrayOf(1, 0), intArrayOf(-1, 0),
-        intArrayOf(1, 1), intArrayOf(1, -1),
-        intArrayOf(-1, 1), intArrayOf(-1, -1)
+        intArrayOf(0, 1),   // Right
+        intArrayOf(1, 0),   // Down
+        intArrayOf(1, 1),   // Down-Right
+        intArrayOf(1, -1),  // Down-Left
+        intArrayOf(0, -1),  // Left
+        intArrayOf(-1, 0),  // Up
+        intArrayOf(-1, -1), // Up-Left
+        intArrayOf(-1, 1)   // Up-Right
     )
 
     private val IGNORE_WORDS = setOf(
@@ -21,14 +35,53 @@ object PuzzleSolver {
         "PLAY", "CONTINUE", "SKIP", "CLOSE", "DONE", "SHOP", "STORE",
         "SETTINGS", "DAILY", "REWARD", "CLAIM", "COLLECT", "BONUS",
         "WORD", "SEARCH", "EXPLORER", "START", "STOP", "WORDS", "THE",
-        "AND", "FOR", "THINGS", "TO", "RIDE", "GREAT", "AWESOME", "AMAZING"
+        "AND", "FOR", "GREAT", "AWESOME", "AMAZING", "EXCELLENT",
+        "PERFECT", "WELL", "COMPLETE", "COMPLETED", "CLEARED", "FREE",
+        "COINS", "WATCH", "VIDEO", "THANKS", "LATER", "NOW"
+    )
+
+    private val COMPLETE_KEYWORDS = listOf(
+        "LEVEL COMPLETE", "LEVEL CLEARED", "NEXT LEVEL", "GREAT",
+        "AWESOME", "AMAZING", "EXCELLENT", "WELL DONE", "PERFECT",
+        "CONGRATULATIONS", "SUPERB", "FANTASTIC", "BRILLIANT"
     )
 
     private val ACTION_BUTTONS = setOf(
-        "NEXT", "CONTINUE", "PLAY", "COLLECT", "CLAIM", "OK", "NO THANKS", "LATER", "SKIP"
+        "NEXT", "CONTINUE", "PLAY", "COLLECT", "CLAIM", "OK",
+        "NO THANKS", "NOT NOW", "LATER", "SKIP", "CLOSE",
+        "GOT IT", "ACCEPT", "TAP TO CONTINUE", "DONE"
     )
 
     private val SIMILAR_GROUPS = listOf("OQCG0D", "IL1JT", "MNHW", "EFB", "PRB8", "UVY", "S5Z2", "KX", "A4")
+
+    /**
+     * Strips pastel/colored highlight bars (pink, blue, green, yellow) leaving crisp black letters on white.
+     * Uses bulk int-array processing (~10-20ms).
+     */
+    fun cleanBitmapForOcr(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val topY = (h * 0.08f).toInt().coerceIn(0, h)
+        val botY = (h * 0.90f).toInt().coerceIn(topY, h)
+        val startIdx = topY * w
+        val endIdx = botY * w
+
+        for (i in startIdx until endIdx) {
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val lum = (77 * r + 150 * g + 29 * b) shr 8
+            pixels[i] = if (lum < 122) Color.BLACK else Color.WHITE
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
+    }
 
     private fun normalizeChar(raw: Char): Char {
         return when (raw.uppercaseChar()) {
@@ -50,6 +103,67 @@ object PuzzleSolver {
         return 1.0
     }
 
+    private fun isWordFaded(bitmap: Bitmap, box: Rect): Boolean {
+        val left = box.left.coerceIn(0, bitmap.width - 1)
+        val top = box.top.coerceIn(0, bitmap.height - 1)
+        val right = box.right.coerceIn(left + 1, bitmap.width)
+        val bottom = box.bottom.coerceIn(top + 1, bitmap.height)
+        val w = right - left
+        val h = bottom - top
+        if (w < 4 || h < 4) return false
+
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, left, top, w, h)
+
+        val stepX = (w / 20).coerceAtLeast(1)
+        val stepY = (h / 10).coerceAtLeast(1)
+
+        var total = 0
+        var darkCount = 0
+        var brightSum = 0L
+        var brightCount = 0
+
+        var y = 0
+        while (y < h) {
+            val rowOff = y * w
+            var x = 0
+            while (x < w) {
+                val p = pixels[rowOff + x]
+                val lum = (77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8
+                total++
+                if (lum > 195) {
+                    brightSum += lum
+                    brightCount++
+                }
+                if (lum < 115) {
+                    darkCount++
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        if (total == 0) return false
+        val bgLum = if (brightCount > 0) brightSum / brightCount else 235L
+        if (bgLum < 160L) return false
+
+        return (darkCount.toFloat() / total.toFloat()) < 0.028f
+    }
+
+    fun isLevelComplete(visionText: Text, screenH: Int): Boolean {
+        for (block in visionText.textBlocks) {
+            for (line in block.lines) {
+                val box = line.boundingBox ?: continue
+                if (box.centerY() < screenH * 0.10f) continue
+                val txt = line.text.uppercase().trim().replace(Regex("[^A-Z ]"), "")
+                if (COMPLETE_KEYWORDS.any { txt.contains(it) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fun findActionButton(visionText: Text, screenW: Int, screenH: Int): PointF? {
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
@@ -64,11 +178,11 @@ object PuzzleSolver {
         return null
     }
 
-    fun solve(visionText: Text, screenW: Int, screenH: Int): List<SwipeMove> {
-        val wordBankTop = screenH * 0.14f
-        val wordBankBottom = screenH * 0.34f
-        val gridTop = screenH * 0.30f
-        val gridBottom = screenH * 0.86f
+    fun solve(visionText: Text, originalBitmap: Bitmap, screenW: Int, screenH: Int): SolveResult {
+        val wordBankTop = screenH * 0.10f
+        val wordBankBottom = screenH * 0.36f
+        val gridTop = screenH * 0.28f
+        val gridBottom = screenH * 0.88f
 
         val targetWords = linkedSetOf<String>()
         val rawCells = mutableListOf<GridCell>()
@@ -78,23 +192,24 @@ object PuzzleSolver {
                 val lBox = line.boundingBox ?: continue
                 val cy = lBox.centerY().toFloat()
 
-                // Collect target words from upper white panel
                 if (cy in wordBankTop..wordBankBottom) {
                     for (el in line.elements) {
+                        val eBox = el.boundingBox ?: continue
                         val cleaned = el.text.map { normalizeChar(it) }
                             .filter { it in 'A'..'Z' }
                             .joinToString("")
                         if (cleaned.length >= 3 && cleaned !in IGNORE_WORDS) {
-                            targetWords.add(cleaned)
+                            if (!isWordFaded(originalBitmap, eBox)) {
+                                targetWords.add(cleaned)
+                            }
                         }
                     }
                 }
 
-                // Collect individual letters from main grid
                 if (cy in gridTop..gridBottom) {
                     for (el in line.elements) {
                         val eBox = el.boundingBox ?: continue
-                        if (eBox.height() < screenH * 0.015f || eBox.height() > screenH * 0.09f) continue
+                        if (eBox.height() < screenH * 0.015f || eBox.height() > screenH * 0.095f) continue
                         val symbols = el.symbols
                         if (symbols.isNotEmpty()) {
                             for (sym in symbols) {
@@ -117,40 +232,59 @@ object PuzzleSolver {
             }
         }
 
-        if (targetWords.isEmpty() || rawCells.size < 16) return emptyList()
-
-        // Cluster rawCells into rows by Y-coordinate
-        rawCells.sortBy { it.cy }
-        val rowTol = screenH * 0.028f
-        val rows = mutableListOf<MutableList<GridCell>>()
-        for (cell in rawCells) {
-            val match = rows.firstOrNull { r -> abs(r[0].cy - cell.cy) <= rowTol }
-            if (match != null) match.add(cell) else rows.add(mutableListOf(cell))
+        if (rawCells.size < 16) {
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
         }
 
-        // Deduplicate closely overlapping cells in same row & sort by X
-        val colTol = screenW * 0.04f
-        val cleanRows = rows.map { row ->
-            row.sortBy { it.cx }
-            val dedup = mutableListOf<GridCell>()
-            for (c in row) {
-                if (dedup.isEmpty() || abs(dedup.last().cx - c.cx) > colTol) {
-                    dedup.add(c)
+        val rowCenters = clusterCenters(rawCells.map { it.cy }, screenH * 0.025f, minCount = 3)
+        val mainRowCenters = keepLargestContiguous(rowCenters, maxGapFactor = 2.0f)
+        if (mainRowCenters.size < 4) {
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
+        }
+
+        val rowTol = if (mainRowCenters.size >= 2) medianSpacing(mainRowCenters) * 0.48f else screenH * 0.03f
+        val minY = mainRowCenters.first() - rowTol
+        val maxY = mainRowCenters.last() + rowTol
+        val gridCells = rawCells.filter { it.cy in minY..maxY }
+
+        val colCenters = clusterCenters(gridCells.map { it.cx }, screenW * 0.035f, minCount = 2)
+        val mainColCenters = keepLargestContiguous(colCenters, maxGapFactor = 2.0f)
+        if (mainColCenters.size < 4) {
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
+        }
+
+        val colTol = if (mainColCenters.size >= 2) medianSpacing(mainColCenters) * 0.48f else screenW * 0.045f
+
+        val rCount = mainRowCenters.size
+        val cCount = mainColCenters.size
+        val grid = Array(rCount) { r ->
+            Array(cCount) { c ->
+                GridCell('?', mainColCenters[c], mainRowCenters[r])
+            }
+        }
+        val distGrid = Array(rCount) { FloatArray(cCount) { Float.MAX_VALUE } }
+
+        for (cell in gridCells) {
+            val r = nearestIndex(mainRowCenters, cell.cy)
+            val c = nearestIndex(mainColCenters, cell.cx)
+            val dy = abs(mainRowCenters[r] - cell.cy)
+            val dx = abs(mainColCenters[c] - cell.cx)
+            if (dy <= rowTol && dx <= colTol) {
+                val dist = dx * dx + dy * dy
+                if (dist < distGrid[r][c]) {
+                    distGrid[r][c] = dist
+                    grid[r][c] = cell
                 }
             }
-            dedup
-        }.filter { it.size >= 4 }
+        }
 
-        if (cleanRows.size < 4) return emptyList()
-
-        // Find dominant column count (mode) to reject noisy header/footer rows
-        val modeCols = cleanRows.groupingBy { it.size }.eachCount().maxByOrNull { it.value }?.key ?: return emptyList()
-        val grid = cleanRows.filter { it.size == modeCols }
-        if (grid.size < 4) return emptyList()
+        if (targetWords.isEmpty()) {
+            return SolveResult(emptyList(), emptyList(), true, mainRowCenters, mainColCenters)
+        }
 
         val moves = mutableListOf<SwipeMove>()
         for (word in targetWords) {
-            val exact = findWord(word, grid, 0)
+            val exact = findWord(word, grid, maxDiff = 0, maxWildcards = 0)
             if (exact != null) {
                 moves.add(exact)
                 continue
@@ -160,15 +294,127 @@ object PuzzleSolver {
                 word.length >= 4 -> 1
                 else -> 0
             }
-            if (maxDiff > 0) {
-                val fuzzy = findWord(word, grid, maxDiff)
-                if (fuzzy != null) moves.add(fuzzy)
+            val maxWild = when {
+                word.length >= 6 -> 2
+                word.length >= 3 -> 1
+                else -> 0
             }
+            val fuzzy = findWord(word, grid, maxDiff = maxDiff, maxWildcards = maxWild)
+            if (fuzzy != null) moves.add(fuzzy)
         }
-        return moves
+        return SolveResult(moves, targetWords.toList(), true, mainRowCenters, mainColCenters)
     }
 
-    private fun findWord(word: String, grid: List<List<GridCell>>, maxDiff: Int): SwipeMove? {
+    /**
+     * Generates fast brute-force swipe segments for missed words (exact target lengths)
+     * or photo-clue levels (common lengths 5, 4, 6, 7, 3, 8).
+     * Since Word Search Explorer has no wrong-swipe penalty, this clears stuck levels overnight.
+     */
+    fun generateSweepBatch(
+        rowCenters: List<Float>,
+        colCenters: List<Float>,
+        targetLengths: List<Int>,
+        alreadySwept: MutableSet<String>,
+        batchSize: Int = 22
+    ): List<SwipeMove> {
+        val rCount = rowCenters.size
+        val cCount = colCenters.size
+        if (rCount < 4 || cCount < 4) return emptyList()
+
+        val maxDim = maxOf(rCount, cCount)
+        val lengths = if (targetLengths.isNotEmpty()) {
+            targetLengths.distinct().filter { it in 3..maxDim }
+        } else {
+            listOf(5, 4, 6, 7, 3, 8, 9).filter { it <= maxDim }
+        }
+
+        val batch = mutableListOf<SwipeMove>()
+        for (len in lengths) {
+            for (d in DIRS) {
+                for (r in 0 until rCount) {
+                    val er = r + d[0] * (len - 1)
+                    if (er !in 0 until rCount) continue
+                    for (c in 0 until cCount) {
+                        val ec = c + d[1] * (len - 1)
+                        if (ec !in 0 until cCount) continue
+                        val key = "$r,$c->$er,$ec"
+                        if (alreadySwept.add(key)) {
+                            batch.add(
+                                SwipeMove(
+                                    word = "SW_$len",
+                                    x1 = colCenters[c],
+                                    y1 = rowCenters[r],
+                                    x2 = colCenters[ec],
+                                    y2 = rowCenters[er]
+                                )
+                            )
+                            if (batch.size >= batchSize) return batch
+                        }
+                    }
+                }
+            }
+        }
+        return batch
+    }
+
+    private fun clusterCenters(values: List<Float>, tol: Float, minCount: Int): List<Float> {
+        if (values.isEmpty()) return emptyList()
+        val sorted = values.sorted()
+        val clusters = mutableListOf<MutableList<Float>>()
+        for (v in sorted) {
+            val last = clusters.lastOrNull()
+            if (last != null && abs(last.average().toFloat() - v) <= tol) {
+                last.add(v)
+            } else {
+                clusters.add(mutableListOf(v))
+            }
+        }
+        return clusters.filter { it.size >= minCount }.map { it.average().toFloat() }.sorted()
+    }
+
+    private fun medianSpacing(sorted: List<Float>): Float {
+        if (sorted.size < 2) return 0f
+        val gaps = (1 until sorted.size).map { sorted[it] - sorted[it - 1] }.sorted()
+        return gaps[gaps.size / 2]
+    }
+
+    private fun keepLargestContiguous(sorted: List<Float>, maxGapFactor: Float): List<Float> {
+        if (sorted.size < 3) return sorted
+        val med = medianSpacing(sorted)
+        if (med <= 1f) return sorted
+        val groups = mutableListOf<MutableList<Float>>()
+        var cur = mutableListOf(sorted[0])
+        for (i in 1 until sorted.size) {
+            if (sorted[i] - sorted[i - 1] <= med * maxGapFactor) {
+                cur.add(sorted[i])
+            } else {
+                groups.add(cur)
+                cur = mutableListOf(sorted[i])
+            }
+        }
+        groups.add(cur)
+        return groups.maxByOrNull { it.size } ?: sorted
+    }
+
+    private fun nearestIndex(sorted: List<Float>, target: Float): Int {
+        var bestIdx = 0
+        var bestDist = abs(sorted[0] - target)
+        for (i in 1 until sorted.size) {
+            val d = abs(sorted[i] - target)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    private fun findWord(
+        word: String,
+        grid: Array<Array<GridCell>>,
+        maxDiff: Int,
+        maxWildcards: Int
+    ): SwipeMove? {
         val rCount = grid.size
         val cCount = grid[0].size
         val len = word.length
@@ -183,11 +429,19 @@ object PuzzleSolver {
                     if (er !in 0 until rCount || ec !in 0 until cCount) continue
 
                     var diffs = 0
+                    var wilds = 0
                     var penalty = 0.0
                     for (k in 0 until len) {
                         val gc = grid[r + d[0] * k][c + d[1] * k].ch
                         val wc = word[k]
-                        if (gc != wc) {
+                        if (gc == '?') {
+                            wilds++
+                            if (wilds > maxWildcards) {
+                                penalty = 999.0
+                                break
+                            }
+                            penalty += 0.35
+                        } else if (gc != wc) {
                             diffs++
                             if (diffs > maxDiff) {
                                 penalty = 999.0
@@ -196,7 +450,9 @@ object PuzzleSolver {
                             penalty += charPenalty(gc, wc)
                         }
                     }
-                    if (penalty < 999.0 && penalty < bestPenalty) {
+                    val matched = len - diffs - wilds
+                    val minMatched = if (len <= 3) 2 else (len - 2).coerceAtLeast(3)
+                    if (penalty < 999.0 && matched >= minMatched && penalty < bestPenalty) {
                         bestPenalty = penalty
                         val start = grid[r][c]
                         val end = grid[er][ec]

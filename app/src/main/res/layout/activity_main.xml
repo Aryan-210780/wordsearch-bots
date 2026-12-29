@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Android 8–14 • Offline ML Kit OCR • Auto Swipe"
+            android:text="v2.0 Overnight Expert • B&amp;W OCR • Auto-Sweep • Keep Awake"
             android:textColor="#64748B"
             android:textSize="13sp" />
 
@@ -109,7 +109,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="text"
-                android:text="com.playsimple.wordsearch"
+                android:text="in.playsimple.wordsearch"
                 android:textSize="14sp" />
 
             <TextView
@@ -144,8 +144,18 @@
                 android:text="320"
                 android:textSize="14sp" />
 
+            <CheckBox
+                android:id="@+id/cbAutoSweep"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:checked="true"
+                android:text="Overnight Auto-Sweep (missed words &amp; photo-clues ke liye)"
+                android:textColor="#0F172A"
+                android:textSize="13sp" />
+
             <Button
-                android:id="@+id/btnSave"
+                android:id="@+id/btnSave" 
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
                 android:layout_marginTop="12dp"
@@ -160,7 +170,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingExtra="3dp"
-            android:text="Use kaise karein:\n• Step 1 se Accessibility ON karein (Android 13+ par agar grey out ho, toh App Info -&gt; 3 dots -&gt; Allow restricted settings karein).\n• Screen par chhota START button dikhega.\n• Game khol kar START dabao — bot solve karega, game band karke dobara kholega, aur agla level chalayega.\n• Photo-clue wale level (gorilla/animals) par STOP dabakar khud solve kar lein."
+            android:text="Use kaise karein:\n• Step 1 se Accessibility ON karein (Android 13+ par agar grey out ho, toh App Info -&gt; 3 dots -&gt; Allow restricted settings karein).\n• Screen par chhota START button dikhega.\n• Game khol kar START dabao — bot solve karega, game band karke dobara kholega, aur agla level chalayega.\n• Screen raat bhar ON rahegi (brightness zero aur charger laga kar chhodna).
+• Photo-clue ya missed word par bot khud Fast Sweep chala kar solve kar lega."
             android:textColor="#475569"
             android:textSize="12sp" />
 

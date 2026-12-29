@@ -37,6 +37,27 @@ class BotAccessibilityService : AccessibilityService() {
     private var isBusy = false
     private var stuckCount = 0
     private var solvedLevels = 0
+    private var swipedAnyInLevel = false
+    private var useCleanedOcr = true
+    private var lastActivityMs = 0L
+
+    private val attemptedWords = mutableSetOf<String>()
+    private val sweptKeys = mutableSetOf<String>()
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            val elapsed = System.currentTimeMillis() - lastActivityMs
+            if (elapsed > 50_000L) {
+                isBusy = false
+                lastActivityMs = System.currentTimeMillis()
+                updateButtonText("■ RECOVER")
+                launchGame()
+                scheduleNext(4000)
+            }
+            handler.postDelayed(this, 25_000L)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,7 +65,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Handled by active polling loop
+        // Active polling loop handles state
     }
 
     override fun onInterrupt() {
@@ -58,15 +79,31 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun getPrefs() = getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
-    private fun targetPkg() = getPrefs().getString("pkg", "com.playsimple.wordsearch") ?: "com.playsimple.wordsearch"
+    private fun targetPkg() = getPrefs().getString("pkg", "in.playsimple.wordsearch") ?: "in.playsimple.wordsearch"
     private fun loadWaitMs() = (getPrefs().getInt("load_wait", 6) * 1000L)
     private fun baseSwipeMs() = getPrefs().getInt("swipe_ms", 320).toLong()
+    private fun autoSweepEnabled() = getPrefs().getBoolean("auto_sweep", true)
 
     private fun screenSize(): Pair<Int, Int> {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
         return Pair(dm.widthPixels, dm.heightPixels)
+    }
+
+    private fun setKeepScreenOn(enable: Boolean) {
+        handler.post {
+            val btn = floatBtn ?: return@post
+            val params = floatParams ?: return@post
+            if (enable) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            } else {
+                params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+            }
+            try {
+                windowManager?.updateViewLayout(btn, params)
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun showFloatingButton() {
@@ -143,20 +180,33 @@ class BotAccessibilityService : AccessibilityService() {
         if (isRunning) stopBot() else startBot()
     }
 
+    private fun resetLevelTracking() {
+        stuckCount = 0
+        swipedAnyInLevel = false
+        useCleanedOcr = true
+        attemptedWords.clear()
+        sweptKeys.clear()
+    }
+
     private fun startBot() {
         isRunning = true
         isBusy = false
-        stuckCount = 0
+        lastActivityMs = System.currentTimeMillis()
+        resetLevelTracking()
+        setKeepScreenOn(true)
         updateButtonText("■ STOP ($solvedLevels)")
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, 25_000L)
         launchGame()
         scheduleNext(loadWaitMs())
     }
 
-    private fun stopBot() {
+    private fun stopBot(label: String = "▶ START") {
         isRunning = false
         isBusy = false
+        setKeepScreenOn(false)
         handler.removeCallbacksAndMessages(null)
-        updateButtonText("▶ START")
+        updateButtonText(label)
     }
 
     private fun scheduleNext(delayMs: Long) {
@@ -164,9 +214,31 @@ class BotAccessibilityService : AccessibilityService() {
         handler.postDelayed({ runCycle() }, delayMs)
     }
 
+    private fun isInTargetApp(): Boolean {
+        val activePkg = try {
+            rootInActiveWindow?.packageName?.toString()
+        } catch (_: Throwable) {
+            null
+        } ?: return true // If unavailable, proceed safely
+        return activePkg == targetPkg() ||
+            activePkg == packageName ||
+            activePkg == "com.android.systemui"
+    }
+
     private fun runCycle() {
         if (!isRunning || isBusy) return
         isBusy = true
+        lastActivityMs = System.currentTimeMillis()
+
+        // Guard: if an ad/notification opened Play Store or Chrome, return to game immediately
+        if (!isInTargetApp()) {
+            updateButtonText("■ BACK")
+            launchGame()
+            isBusy = false
+            scheduleNext(3500)
+            return
+        }
+
         updateButtonText("■ SCAN...")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -208,68 +280,186 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun processBitmap(bitmap: Bitmap) {
+    private fun processBitmap(originalBitmap: Bitmap) {
         val (w, h) = screenSize()
-        val image = InputImage.fromBitmap(bitmap, 0)
+        val ocrBitmap = if (useCleanedOcr) {
+            try {
+                PuzzleSolver.cleanBitmapForOcr(originalBitmap)
+            } catch (_: Throwable) {
+                originalBitmap
+            }
+        } else {
+            originalBitmap
+        }
+
+        val image = InputImage.fromBitmap(ocrBitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
-                bitmap.recycle()
-                if (!isRunning) { isBusy = false; return@addOnSuccessListener }
-
-                val moves = PuzzleSolver.solve(visionText, w, h)
-                if (moves.isNotEmpty()) {
-                    stuckCount = 0
-                    updateButtonText("■ ${moves.size}W")
-                    executeMoves(moves, 0)
-                } else {
-                    stuckCount++
-                    val btn = PuzzleSolver.findActionButton(visionText, w, h)
-                    if (btn != null && stuckCount <= 2) {
-                        updateButtonText("■ TAP")
-                        tap(btn.x, btn.y) {
-                            isBusy = false
-                            scheduleNext(2500)
-                        }
-                    } else if (stuckCount >= 4) {
-                        stuckCount = 0
-                        updateButtonText("■ RESET")
-                        closeAndReopenGame()
-                    } else {
+                try {
+                    if (!isRunning) {
                         isBusy = false
-                        scheduleNext(2000)
+                        return@addOnSuccessListener
                     }
+
+                    val result = PuzzleSolver.solve(visionText, originalBitmap, w, h)
+
+                    if (!result.gridDetected) {
+                        handleNonGridScreen(visionText, w, h)
+                        return@addOnSuccessListener
+                    }
+
+                    // On puzzle grid: filter already attempted words
+                    val newMoves = result.moves.filter { it.word !in attemptedWords }
+                    if (newMoves.isNotEmpty()) {
+                        stuckCount = 0
+                        swipedAnyInLevel = true
+                        useCleanedOcr = true
+                        newMoves.forEach { attemptedWords.add(it.word) }
+                        updateButtonText("■ ${newMoves.size}W ($solvedLevels)")
+                        executeMoves(newMoves, 0, fastMode = false)
+                        return@addOnSuccessListener
+                    }
+
+                    // All words cleared and we swiped in this level
+                    if (result.unsolvedWords.isEmpty() && swipedAnyInLevel) {
+                        stuckCount++
+                        if (stuckCount >= 2) {
+                            solvedLevels++
+                            resetLevelTracking()
+                            updateButtonText("■ DONE ($solvedLevels)")
+                            handler.postDelayed({ closeAndReopenGame() }, 1400)
+                        } else {
+                            isBusy = false
+                            scheduleNext(1600)
+                        }
+                        return@addOnSuccessListener
+                    }
+
+                    // Try alternating OCR mode once (cleaned B&W <-> original)
+                    stuckCount++
+                    if (stuckCount == 1) {
+                        useCleanedOcr = !useCleanedOcr
+                        isBusy = false
+                        updateButtonText("■ OCR2")
+                        scheduleNext(800)
+                        return@addOnSuccessListener
+                    }
+
+                    // Overnight Auto-Sweep: handles missed OCR words & photo-clue levels automatically!
+                    if (autoSweepEnabled()) {
+                        val remainingLengths = result.unsolvedWords
+                            .filter { it !in attemptedWords }
+                            .map { it.length }
+                            .ifEmpty { result.unsolvedWords.map { it.length } }
+
+                        val sweepBatch = PuzzleSolver.generateSweepBatch(
+                            rowCenters = result.rowCenters,
+                            colCenters = result.colCenters,
+                            targetLengths = remainingLengths,
+                            alreadySwept = sweptKeys,
+                            batchSize = 22
+                        )
+                        if (sweepBatch.isNotEmpty()) {
+                            swipedAnyInLevel = true
+                            useCleanedOcr = true
+                            updateButtonText("■ SWEEP (${sweptKeys.size})")
+                            executeMoves(sweepBatch, 0, fastMode = true)
+                            return@addOnSuccessListener
+                        }
+                    }
+
+                    // If sweep exhausted or disabled, restart game cleanly (never hard-stop overnight!)
+                    resetLevelTracking()
+                    updateButtonText("■ RESET")
+                    closeAndReopenGame()
+                } finally {
+                    if (ocrBitmap !== originalBitmap && !ocrBitmap.isRecycled) ocrBitmap.recycle()
+                    if (!originalBitmap.isRecycled) originalBitmap.recycle()
                 }
             }
             .addOnFailureListener {
-                bitmap.recycle()
+                if (ocrBitmap !== originalBitmap && !ocrBitmap.isRecycled) ocrBitmap.recycle()
+                if (!originalBitmap.isRecycled) originalBitmap.recycle()
                 isBusy = false
                 scheduleNext(2000)
             }
     }
 
-    private fun executeMoves(moves: List<SwipeMove>, index: Int) {
-        if (!isRunning) { isBusy = false; return }
-        if (index >= moves.size) {
+    private fun handleNonGridScreen(visionText: com.google.mlkit.vision.text.Text, w: Int, h: Int) {
+        if (PuzzleSolver.isLevelComplete(visionText, h) && swipedAnyInLevel) {
             solvedLevels++
-            updateButtonText("■ RESTART")
-            // Wait for level complete animation, then close & reopen
-            handler.postDelayed({ closeAndReopenGame() }, 2500)
+            resetLevelTracking()
+            updateButtonText("■ DONE ($solvedLevels)")
+            handler.postDelayed({ closeAndReopenGame() }, 1200)
             return
         }
+
+        // Toggle OCR mode on first miss (in case B&W washed out a colored screen)
+        if (useCleanedOcr && stuckCount == 0) {
+            useCleanedOcr = false
+            stuckCount++
+            isBusy = false
+            scheduleNext(900)
+            return
+        }
+
+        stuckCount++
+        val btn = PuzzleSolver.findActionButton(visionText, w, h)
+        if (btn != null && stuckCount <= 3) {
+            updateButtonText("■ TAP")
+            tap(btn.x, btn.y) {
+                isBusy = false
+                scheduleNext(2500)
+            }
+        } else if (stuckCount == 4) {
+            updateButtonText("■ BACK")
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            isBusy = false
+            scheduleNext(2000)
+        } else if (stuckCount == 5) {
+            // Try common ad/popup close X in top-right corner
+            updateButtonText("■ CLOSE X")
+            tap(w * 0.92f, h * 0.06f) {
+                isBusy = false
+                scheduleNext(2000)
+            }
+        } else if (stuckCount >= 7) {
+            resetLevelTracking()
+            updateButtonText("■ RESET")
+            closeAndReopenGame()
+        } else {
+            isBusy = false
+            scheduleNext(2000)
+        }
+    }
+
+    private fun executeMoves(moves: List<SwipeMove>, index: Int, fastMode: Boolean) {
+        if (!isRunning) { isBusy = false; return }
+        lastActivityMs = System.currentTimeMillis()
+
+        if (index >= moves.size) {
+            isBusy = false
+            updateButtonText("■ CHECK...")
+            scheduleNext(if (fastMode) 900L else 1600L)
+            return
+        }
+
         val m = moves[index]
-        val jitter = Random.nextLong(-40, 80)
-        swipe(m.x1, m.y1, m.x2, m.y2, (baseSwipeMs() + jitter).coerceAtLeast(150)) {
-            handler.postDelayed({ executeMoves(moves, index + 1) }, 380)
+        val dur = if (fastMode) 135L else (baseSwipeMs() + Random.nextLong(-40, 80)).coerceAtLeast(150L)
+        val gap = if (fastMode) 85L else 360L
+
+        swipe(m.x1, m.y1, m.x2, m.y2, dur) {
+            handler.postDelayed({ executeMoves(moves, index + 1, fastMode) }, gap)
         }
     }
 
     private fun closeAndReopenGame() {
         if (!isRunning) { isBusy = false; return }
+        lastActivityMs = System.currentTimeMillis()
         val (w, h) = screenSize()
         performGlobalAction(GLOBAL_ACTION_RECENTS)
         handler.postDelayed({
             if (!isRunning) { isBusy = false; return@postDelayed }
-            // Swipe up center card to clear from recents
             swipe(w * 0.5f, h * 0.65f, w * 0.5f, h * 0.12f, 260) {
                 handler.postDelayed({
                     if (!isRunning) { isBusy = false; return@postDelayed }
