@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">WordSearch AutoBot</string>
+    <string name="service_desc">Screen read karke word search puzzle auto-solve aur app close-reopen karta hai.</string>
+</resources>
