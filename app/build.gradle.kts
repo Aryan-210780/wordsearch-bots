@@ -11,8 +11,8 @@ android {
         applicationId = "com.autobot.wordsearch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "5.0"
+        versionCode = 8
+        versionName = "6.0"
     }
 
     buildTypes {
@@ -36,5 +36,4 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:image-labeling:17.0.9")
 }

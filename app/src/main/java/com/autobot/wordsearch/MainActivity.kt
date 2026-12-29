@@ -25,14 +25,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var tvStatus: TextView
+    private lateinit var tvDictStatus: TextView
     private lateinit var btnCapture: Button
     private lateinit var etPackage: EditText
     private lateinit var etLoadWait: EditText
     private lateinit var etSwipeMs: EditText
-    private lateinit var etApiKeys: EditText
-    private lateinit var etCustomUrl: EditText
-    private lateinit var etCustomModel: EditText
-    private lateinit var cbPureAi: CheckBox
     private lateinit var cbTurbo: CheckBox
     private lateinit var cbAutoSweep: CheckBox
 
@@ -41,14 +38,11 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         tvStatus = findViewById(R.id.tvStatus)
+        tvDictStatus = findViewById(R.id.tvDictStatus)
         btnCapture = findViewById(R.id.btnCapture)
         etPackage = findViewById(R.id.etPackage)
         etLoadWait = findViewById(R.id.etLoadWait)
         etSwipeMs = findViewById(R.id.etSwipeMs)
-        etApiKeys = findViewById(R.id.etApiKeys)
-        etCustomUrl = findViewById(R.id.etCustomUrl)
-        etCustomModel = findViewById(R.id.etCustomModel)
-        cbPureAi = findViewById(R.id.cbPureAi)
         cbTurbo = findViewById(R.id.cbTurbo)
         cbAutoSweep = findViewById(R.id.cbAutoSweep)
 
@@ -56,14 +50,21 @@ class MainActivity : AppCompatActivity() {
             btnCapture.visibility = View.GONE
         }
 
+        DictionaryManager.init(this) {
+            runOnUiThread {
+                val count = DictionaryManager.wordCount()
+                tvDictStatus.text = if (count > 0) {
+                    "Dictionary: %,d words ready (Offline)".format(count)
+                } else {
+                    "Dictionary: Not bundled (fallback mode)"
+                }
+            }
+        }
+
         val prefs = getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
         etPackage.setText(prefs.getString("pkg", "in.playsimple.wordsearch"))
-        etLoadWait.setText(prefs.getInt("load_wait", 6).toString())
-        etSwipeMs.setText(prefs.getInt("swipe_ms", 320).toString())
-        etApiKeys.setText(prefs.getString("ai_keys", ""))
-        etCustomUrl.setText(prefs.getString("custom_ai_url", ""))
-        etCustomModel.setText(prefs.getString("custom_ai_model", "Qwen/Qwen2.5-VL-7B-Instruct"))
-        cbPureAi.isChecked = prefs.getBoolean("pure_ai_mode", true)
+        etLoadWait.setText(prefs.getInt("load_wait", 5).toString())
+        etSwipeMs.setText(prefs.getInt("swipe_ms", 200).toString())
         cbTurbo.isChecked = prefs.getBoolean("turbo_mode", true)
         cbAutoSweep.isChecked = prefs.getBoolean("auto_sweep", true)
 
@@ -79,16 +80,12 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
             val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
-            val wait = etLoadWait.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 6
-            val swipe = etSwipeMs.text.toString().toIntOrNull()?.coerceIn(150, 800) ?: 320
+            val wait = etLoadWait.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 5
+            val swipe = etSwipeMs.text.toString().toIntOrNull()?.coerceIn(100, 800) ?: 200
             prefs.edit()
                 .putString("pkg", pkg)
                 .putInt("load_wait", wait)
                 .putInt("swipe_ms", swipe)
-                .putString("ai_keys", etApiKeys.text.toString().trim())
-                .putString("custom_ai_url", etCustomUrl.text.toString().trim())
-                .putString("custom_ai_model", etCustomModel.text.toString().trim())
-                .putBoolean("pure_ai_mode", cbPureAi.isChecked)
                 .putBoolean("turbo_mode", cbTurbo.isChecked)
                 .putBoolean("auto_sweep", cbAutoSweep.isChecked)
                 .apply()

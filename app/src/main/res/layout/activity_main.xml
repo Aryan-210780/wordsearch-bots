@@ -23,14 +23,15 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v5.0 Pure AI-First • Colab Unlimited • Fast &amp; Accurate"
-            android:textColor="#64748B"
-            android:textSize="13sp" />
+            android:text="v6.0 Pure Offline Dictionary • No AI • No Limits"
+            android:textColor="#059669"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="18dp"
             android:background="#FFFFFF"
             android:elevation="2dp"
             android:orientation="vertical"
@@ -40,10 +41,19 @@
                 android:id="@+id/tvStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Status: Accessibility OFF"
+                android:text="Status: Checking..."
                 android:textColor="#DC2626"
                 android:textSize="15sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvDictStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Dictionary: Loading..."
+                android:textColor="#475569"
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnAccessibility"
@@ -68,7 +78,7 @@
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnLaunchGame" 
+                android:id="@+id/btnLaunchGame"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="10dp"
@@ -125,7 +135,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="number"
-                android:text="6"
+                android:text="5"
                 android:textSize="14sp" />
 
             <TextView
@@ -141,95 +151,34 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="number"
-                android:text="320"
+                android:text="200"
                 android:textSize="14sp" />
 
             <CheckBox
-                android:id="@+id/cbPureAi"
+                android:id="@+id/cbTurbo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:checked="true"
-                android:text="Pure AI-First Mode (har level seedha Vision AI solve karega)"
+                android:text="Turbo Speed Mode (fastest swipes &amp; instant check)"
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
 
             <CheckBox
-                android:id="@+id/cbTurbo" 
+                android:id="@+id/cbAutoSweep"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:checked="true"
-                android:text="Turbo Speed Mode (3x faster swipes &amp; instant check)"
-                android:textColor="#0F172A"
-                android:textSize="13sp" />
-
-            <CheckBox
-                android:id="@+id/cbAutoSweep" 
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:checked="true"
-                android:text="Overnight Auto-Sweep (missed words &amp; photo-clues ke liye)"
-                android:textColor="#0F172A"
-                android:textSize="13sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Unlimited Custom AI URL (Colab / Ollama / Proxy — optional)"
-                android:textColor="#334155"
-                android:textSize="12sp" />
-
-            <EditText
-                android:id="@+id/etCustomUrl"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="https://xxxx.trycloudflare.com/v1/chat/completions"
-                android:inputType="textUri"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Custom Model Name (optional)"
-                android:textColor="#334155"
-                android:textSize="12sp" />
-
-            <EditText
-                android:id="@+id/etCustomModel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="Qwen/Qwen2.5-VL-7B-Instruct"
-                android:inputType="text"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Optional Cloud AI Keys (1 per line — Gemini / Mistral / Groq / OpenRouter)"
-                android:textColor="#334155"
-                android:textSize="12sp" />
-
-            <EditText
-                android:id="@+id/etApiKeys"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="top|start"
-                android:hint="AIza... ya gsk_... ya Mistral key (khali bhi chhod sakte ho)"
-                android:inputType="textMultiLine"
-                android:minLines="3"
-                android:maxLines="6"
-                android:textSize="12sp" />
+                android:checked="true"
+                android:text="Smart Sweep Backup (rare OCR glitch fallback)"
+                android:textColor="#0F172A"
+                android:textSize="13sp" />
 
             <Button
-                android:id="@+id/btnSave" 
+                android:id="@+id/btnSave"
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="14dp"
                 android:backgroundTint="#334155"
                 android:text="Save Settings"
                 android:textAllCaps="false"
@@ -241,7 +190,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingExtra="3dp"
-            android:text="Use kaise karein:\n• Step 1 se Accessibility ON karein (Android 13+ par agar grey out ho, toh App Info -&gt; 3 dots -&gt; Allow restricted settings karein).\n• Screen par chhota START button dikhega.\n• Game khol kar START dabao — bot solve karega, game band karke dobara kholega, aur agla level chalayega.\n• Screen raat bhar ON rahegi (brightness zero aur charger laga kar chhodna).\n• Photo-clue ya missed word par bot khud Fast Sweep chala kar solve kar lega."
+            android:text="Kaise kaam karta hai:\n• 100% Offline — koi API key, internet ya daily limit nahi.\n• Text levels, Photo-clue levels (jaise Dog Breeds), aur Hidden Coin levels (jaise Level 39) teeno built-in 1,70,000+ English dictionary se milliseconds me solve hote hain.\n• Sabse lambe aur unhighlighted (white) words pehle swipe hote hain.\n• Raat bhar chalane ke liye brightness 0% aur charger laga kar chhodna."
             android:textColor="#475569"
             android:textSize="12sp" />
 
