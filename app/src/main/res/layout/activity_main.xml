@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v7.0 Gemini-Only • Multi-Key Auto Rotate • Exact Swipe"
+            android:text="v7.1 Gemini-Only • Multi-Key Auto Rotate • Exact Swipe"
             android:textColor="#2563EB"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -110,7 +110,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Har line me 1 AIza... key paste karo. 429 aane par app khud agli key aur model par switch karega."
+                android:text="Har line me 1 AIza... ya AQ.... key paste karo. 429 aane par app khud agli key aur model par switch karega."
                 android:textColor="#64748B"
                 android:textSize="12sp" />
 
@@ -120,7 +120,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:gravity="top|start"
-                android:hint="AIzaSy...\nAIzaSy..."
+                android:hint="AIzaSy...\nAQ.Ab8..."
                 android:inputType="textMultiLine"
                 android:minLines="4"
                 android:maxLines="8"

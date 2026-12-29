@@ -151,7 +151,7 @@ class MainActivity : AppCompatActivity() {
         tvKeyStatus.text = if (keyCount > 0) {
             "Gemini Keys: $keyCount valid key(s) ready"
         } else {
-            "Gemini Keys: 0 saved (AIza... key daalein)"
+            "Gemini Keys: 0 saved (AIza... ya AQ.... key daalein)"
         }
 
         if (accOn && capOn && keyCount > 0) {

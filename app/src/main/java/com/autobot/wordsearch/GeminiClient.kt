@@ -60,8 +60,14 @@ object GeminiClient {
     fun parseKeys(raw: String): List<String> {
         return raw.split(Regex("[\\r\\n,\\s]+"))
             .map { it.trim() }
-            .filter { it.startsWith("AIza") && it.length >= 25 }
+            .filter { (it.startsWith("AIza") || it.startsWith("AQ.")) && it.length >= 25 }
             .distinct()
+    }
+
+    private fun endpointsFor(key: String, model: String): List<Pair<String, String>> {
+        val aiStudio = "AIStudio" to "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+        val vertex = "Vertex" to "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent?key=$key"
+        return if (key.startsWith("AQ.")) listOf(aiStudio, vertex) else listOf(aiStudio)
     }
 
     fun getKeys(context: Context): List<String> {
@@ -107,41 +113,43 @@ object GeminiClient {
             val idx = (startIdx + offset) % keys.size
             val key = keys[idx]
             for (model in MODELS) {
-                val tag = "$key|$model"
-                val readyAt = cooldowns[tag] ?: 0L
-                if (readyAt > now) {
-                    sawRateLimit = true
-                    if (readyAt < soonestReady) soonestReady = readyAt
-                    continue
-                }
-                try {
-                    val puzzle = callGemini(key, model, b64)
-                    if (puzzle != null) {
-                        prefs.edit().putInt("gemini_key_idx", (idx + 1) % keys.size).apply()
-                        return GeminiOutcome.Success(puzzle)
+                for ((epName, epUrl) in endpointsFor(key, model)) {
+                    val tag = "$key|$model|$epName"
+                    val readyAt = cooldowns[tag] ?: 0L
+                    if (readyAt > now) {
+                        sawRateLimit = true
+                        if (readyAt < soonestReady) soonestReady = readyAt
+                        continue
                     }
-                    lastError = "Empty JSON"
-                } catch (e: HttpErr) {
-                    when (e.code) {
-                        429 -> {
-                            sawRateLimit = true
-                            val until = System.currentTimeMillis() + 62_000L
-                            cooldowns[tag] = until
-                            if (until < soonestReady) soonestReady = until
-                            lastError = "429 limit"
+                    try {
+                        val puzzle = callGemini(epUrl, b64)
+                        if (puzzle != null) {
+                            prefs.edit().putInt("gemini_key_idx", (idx + 1) % keys.size).apply()
+                            return GeminiOutcome.Success(puzzle)
                         }
-                        404 -> {
-                            cooldowns[tag] = System.currentTimeMillis() + 3_600_000L
-                            lastError = "Model 404"
+                        lastError = "Empty JSON"
+                    } catch (e: HttpErr) {
+                        when (e.code) {
+                            429 -> {
+                                sawRateLimit = true
+                                val until = System.currentTimeMillis() + 62_000L
+                                cooldowns[tag] = until
+                                if (until < soonestReady) soonestReady = until
+                                lastError = "429 limit"
+                            }
+                            404 -> {
+                                cooldowns[tag] = System.currentTimeMillis() + 3_600_000L
+                                lastError = "Model 404"
+                            }
+                            400, 401, 403 -> {
+                                cooldowns[tag] = System.currentTimeMillis() + 300_000L
+                                lastError = "$epName err ${e.code}"
+                            }
+                            else -> lastError = "HTTP ${e.code}"
                         }
-                        400, 401, 403 -> {
-                            cooldowns[tag] = System.currentTimeMillis() + 300_000L
-                            lastError = "Key err ${e.code}"
-                        }
-                        else -> lastError = "HTTP ${e.code}"
+                    } catch (t: Throwable) {
+                        lastError = t.javaClass.simpleName
                     }
-                } catch (t: Throwable) {
-                    lastError = t.javaClass.simpleName
                 }
             }
         }
@@ -159,32 +167,38 @@ object GeminiClient {
 
     fun testFirstKeySync(rawKeys: String): String {
         val keys = parseKeys(rawKeys)
-        if (keys.isEmpty()) return "Koi valid AIza... key nahi mili."
+        if (keys.isEmpty()) return "Koi valid AIza... ya AQ.... key nahi mili."
         val key = keys[0]
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK")))
             }))
         }
+        var lastErr = "Test fail hua. Internet ya key check karo."
         for (model in MODELS) {
-            try {
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key")
-                postJson(url, payload.toString(), 10_000)
-                return "Key OK! ($model) • Total ${keys.size} key(s) ready"
-            } catch (e: HttpErr) {
-                if (e.code == 429) return "Key valid hai par 429 limit par hai ($model)"
-                if (e.code == 400 || e.code == 401 || e.code == 403) return "Key invalid/blocked (HTTP ${e.code})"
-            } catch (t: Throwable) {
-                return "Network error: ${t.javaClass.simpleName}"
+            for ((epName, epUrl) in endpointsFor(key, model)) {
+                try {
+                    postJson(URL(epUrl), payload.toString(), 10_000)
+                    return "Key OK! ($epName / $model) • Total ${keys.size} key(s) ready"
+                } catch (e: HttpErr) {
+                    if (e.code == 429) return "Key valid hai par 429 limit par hai ($epName / $model)"
+                    if (e.code == 400 || e.code == 401 || e.code == 403) {
+                        lastErr = "$epName invalid/blocked (HTTP ${e.code})"
+                    } else {
+                        lastErr = "$epName HTTP ${e.code}"
+                    }
+                } catch (t: Throwable) {
+                    lastErr = "Network error: ${t.javaClass.simpleName}"
+                }
             }
         }
-        return "Test fail hua. Internet ya key check karo."
+        return lastErr
     }
 
     private class HttpErr(val code: Int) : Exception("HTTP $code")
 
-    private fun callGemini(key: String, model: String, b64: String): GeminiPuzzle? {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key")
+    private fun callGemini(endpointUrl: String, b64: String): GeminiPuzzle? {
+        val url = URL(endpointUrl)
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", JSONArray()
