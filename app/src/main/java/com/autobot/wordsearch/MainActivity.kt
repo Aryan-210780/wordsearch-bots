@@ -29,6 +29,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPackage: EditText
     private lateinit var etLoadWait: EditText
     private lateinit var etSwipeMs: EditText
+    private lateinit var etApiKeys: EditText
+    private lateinit var etCustomUrl: EditText
+    private lateinit var etCustomModel: EditText
+    private lateinit var cbPureAi: CheckBox
+    private lateinit var cbTurbo: CheckBox
     private lateinit var cbAutoSweep: CheckBox
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,6 +45,11 @@ class MainActivity : AppCompatActivity() {
         etPackage = findViewById(R.id.etPackage)
         etLoadWait = findViewById(R.id.etLoadWait)
         etSwipeMs = findViewById(R.id.etSwipeMs)
+        etApiKeys = findViewById(R.id.etApiKeys)
+        etCustomUrl = findViewById(R.id.etCustomUrl)
+        etCustomModel = findViewById(R.id.etCustomModel)
+        cbPureAi = findViewById(R.id.cbPureAi)
+        cbTurbo = findViewById(R.id.cbTurbo)
         cbAutoSweep = findViewById(R.id.cbAutoSweep)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -50,6 +60,11 @@ class MainActivity : AppCompatActivity() {
         etPackage.setText(prefs.getString("pkg", "in.playsimple.wordsearch"))
         etLoadWait.setText(prefs.getInt("load_wait", 6).toString())
         etSwipeMs.setText(prefs.getInt("swipe_ms", 320).toString())
+        etApiKeys.setText(prefs.getString("ai_keys", ""))
+        etCustomUrl.setText(prefs.getString("custom_ai_url", ""))
+        etCustomModel.setText(prefs.getString("custom_ai_model", "Qwen/Qwen2.5-VL-7B-Instruct"))
+        cbPureAi.isChecked = prefs.getBoolean("pure_ai_mode", true)
+        cbTurbo.isChecked = prefs.getBoolean("turbo_mode", true)
         cbAutoSweep.isChecked = prefs.getBoolean("auto_sweep", true)
 
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
@@ -70,6 +85,11 @@ class MainActivity : AppCompatActivity() {
                 .putString("pkg", pkg)
                 .putInt("load_wait", wait)
                 .putInt("swipe_ms", swipe)
+                .putString("ai_keys", etApiKeys.text.toString().trim())
+                .putString("custom_ai_url", etCustomUrl.text.toString().trim())
+                .putString("custom_ai_model", etCustomModel.text.toString().trim())
+                .putBoolean("pure_ai_mode", cbPureAi.isChecked)
+                .putBoolean("turbo_mode", cbTurbo.isChecked)
                 .putBoolean("auto_sweep", cbAutoSweep.isChecked)
                 .apply()
             Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()

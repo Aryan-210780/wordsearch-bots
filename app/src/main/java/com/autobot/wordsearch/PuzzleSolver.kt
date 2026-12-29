@@ -14,8 +14,11 @@ data class SolveResult(
     val unsolvedWords: List<String>,
     val gridDetected: Boolean,
     val rowCenters: List<Float>,
-    val colCenters: List<Float>
+    val colCenters: List<Float>,
+    val grid: Array<Array<GridCell>>
 )
+
+private data class SweepCandidate(val key: String, val score: Int, val move: SwipeMove)
 
 object PuzzleSolver {
 
@@ -52,12 +55,106 @@ object PuzzleSolver {
         "GOT IT", "ACCEPT", "TAP TO CONTINUE", "DONE"
     )
 
+    // Common image-clue words in Word Search Explorer (animals, food, vehicles, objects, nature, etc.)
+    private val COMMON_IMAGE_WORDS = listOf(
+        // Animals
+        "APE", "ANT", "BAT", "BEAR", "BEE", "BIRD", "BOAR", "BUG", "BULL", "CAMEL",
+        "CAT", "CHICK", "CHIMP", "COBRA", "COW", "CRAB", "CRANE", "CROW", "DEER",
+        "DOG", "DONKEY", "DOVE", "DUCK", "EAGLE", "EEL", "ELK", "FISH", "FLY", "FOX",
+        "FROG", "GOAT", "GOOSE", "GORILLA", "HARE", "HAWK", "HEN", "HIPPO", "HORSE",
+        "KOALA", "LAMB", "LION", "LIZARD", "LLAMA", "MOLE", "MONKEY", "MOOSE", "MOTH",
+        "MOUSE", "MULE", "OTTER", "OWL", "OX", "PANDA", "PARROT", "PEACOCK", "PENGUIN",
+        "PIG", "PIGEON", "PONY", "PUMA", "RABBIT", "RAT", "RAVEN", "RHINO", "ROBIN",
+        "ROOSTER", "SEAL", "SHARK", "SHEEP", "SHRIMP", "SKUNK", "SLOTH", "SNAIL",
+        "SNAKE", "SPIDER", "SQUID", "SQUIRREL", "STAG", "STORK", "SWAN", "TIGER",
+        "TOAD", "TROUT", "TURKEY", "TURTLE", "WALRUS", "WASP", "WHALE", "WOLF", "WORM",
+        "YAK", "ZEBRA", "GIRAFFE", "ELEPHANT", "DOLPHIN", "OCTOPUS", "CHEETAH",
+        // Fruits & Food
+        "APPLE", "APRICOT", "AVOCADO", "BACON", "BAGEL", "BANANA", "BEAN", "BEEF",
+        "BERRY", "BREAD", "BROCCOLI", "BUN", "BURGER", "BUTTER", "CABBAGE", "CAKE",
+        "CANDY", "CARROT", "CELERY", "CEREAL", "CHEESE", "CHERRY", "CHILI", "CHIPS",
+        "CLOVE", "COCOA", "COCONUT", "COFFEE", "COOKIE", "CORN", "CREAM", "CUPCAKE",
+        "CURRY", "DATE", "DONUT", "EGG", "FIG", "FLOUR", "FRIES", "FRUIT", "GARLIC",
+        "GINGER", "GRAPE", "GRAVY", "GUAVA", "HAM", "HONEY", "HOTDOG", "ICE", "JAM",
+        "JELLY", "JUICE", "KALE", "KIWI", "LEEK", "LEMON", "LETTUCE", "LIME", "LOAF",
+        "MANGO", "MEAT", "MELON", "MILK", "MINT", "MUFFIN", "NOODLE", "NUT", "OAT",
+        "OIL", "OLIVE", "ONION", "ORANGE", "PAPAYA", "PASTA", "PEACH", "PEANUT", "PEAR",
+        "PEAS", "PECAN", "PEPPER", "PICKLE", "PIE", "PIZZA", "PLUM", "POPCORN", "PORK",
+        "POTATO", "PRETZEL", "PUDDING", "PUMPKIN", "RADISH", "RAISIN", "RICE", "ROLL",
+        "SALAD", "SALMON", "SALT", "SAUCE", "SAUSAGE", "SCONE", "SOUP", "SPINACH",
+        "SQUASH", "STEAK", "STEW", "SUGAR", "SUSHI", "SYRUP", "TACO", "TEA", "TOAST",
+        "TOFU", "TOMATO", "TUNA", "TURNIP", "WAFFLE", "WALNUT", "WATER", "WHEAT", "WINE", "YAM",
+        // Vehicles & Travel
+        "BIKE", "BOAT", "BUS", "CAB", "CANOE", "CAR", "CART", "COACH", "CYCLE", "FERRY",
+        "JEEP", "JET", "KAYAK", "METRO", "MOPED", "PLANE", "RAFT", "ROCKET", "SCOOTER",
+        "SHIP", "SLED", "SUBWAY", "TAXI", "TRACTOR", "TRAIN", "TRAM", "TRUCK", "VAN", "YACHT",
+        // Nature & Weather
+        "ASH", "BARK", "BEACH", "BRANCH", "BUSH", "CACTUS", "CAVE", "CLIFF", "CLOUD",
+        "CORAL", "DAISY", "DESERT", "DEW", "DIRT", "DUNE", "EARTH", "FERN", "FIELD",
+        "FIRE", "FLAME", "FLOOD", "FLOWER", "FOG", "FOREST", "FROST", "GARDEN", "GRASS",
+        "HAIL", "HILL", "ISLAND", "IVY", "JUNGLE", "LAKE", "LAVA", "LEAF", "LILY", "LOG",
+        "LOTUS", "MEADOW", "MIST", "MOON", "MOSS", "MOUNT", "MUD", "OAK", "OCEAN",
+        "PALM", "PARK", "PATH", "PEAK", "PEBBLE", "PETAL", "PINE", "PLAIN", "PLANT",
+        "POND", "RAIN", "REEF", "RIVER", "ROCK", "ROOT", "ROSE", "SAND", "SEA", "SEED",
+        "SHADE", "SHELL", "SHORE", "SKY", "SLEET", "SMOKE", "SNOW", "SOIL", "SPRING",
+        "STAR", "STEAM", "STEM", "STONE", "STORM", "STREAM", "SUN", "SWAMP", "THORN",
+        "TIDE", "TREE", "TULIP", "TWIG", "VALLEY", "VINE", "WAVE", "WEED", "WELL", "WIND", "WOOD",
+        // Objects, Home & Tools
+        "ALARM", "ANCHOR", "AXE", "BAG", "BALL", "BALLOON", "BAND", "BANJO", "BARREL",
+        "BASKET", "BATH", "BED", "BELL", "BELT", "BENCH", "BIN", "BLANKET", "BLENDER",
+        "BLOCK", "BOARD", "BOLT", "BOMB", "BONE", "BOOK", "BOOT", "BOTTLE", "BOW", "BOWL",
+        "BOX", "BRICK", "BRIDGE", "BROOM", "BRUSH", "BUCKET", "BULB", "BUTTON", "CABLE",
+        "CAGE", "CAMERA", "CAMP", "CAN", "CANDLE", "CANE", "CANNON", "CAP", "CARD",
+        "CARPET", "CASE", "CASTLE", "CHAIN", "CHAIR", "CHALK", "CHART", "CHESS", "CHEST",
+        "CHIME", "CLAMP", "CLIP", "CLOCK", "CLOTH", "COAT", "COIN", "COMB", "COMPASS",
+        "CONE", "CORD", "CORK", "COUCH", "CRATE", "CRAYON", "CRIB", "CROWN", "CRUTCH",
+        "CUP", "CURTAIN", "CUSHION", "DESK", "DIAL", "DICE", "DISH", "DOLL", "DOOR",
+        "DRAIN", "DRESS", "DRILL", "DRUM", "DRYER", "EASEL", "FAN", "FENCE", "FILE",
+        "FILM", "FLAG", "FLASK", "FLUTE", "FOIL", "FOLDER", "FORK", "FRAME", "FRIDGE",
+        "FUNNEL", "GATE", "GAUGE", "GEAR", "GEM", "GIFT", "GLASS", "GLOBE", "GLOVE",
+        "GLUE", "GONG", "GOWN", "GRILL", "GUITAR", "HAMMER", "HANGER", "HARP", "HAT",
+        "HELMET", "HINGE", "HOE", "HOOK", "HOOP", "HORN", "HOSE", "HOUSE", "IRON",
+        "JACKET", "JAR", "JEANS", "JEWEL", "JUG", "KETTLE", "KEY", "KITE", "KNIFE",
+        "KNOB", "KNOT", "LADDER", "LADLE", "LAMP", "LANCE", "LANTERN", "LAPTOP", "LATCH",
+        "LEASH", "LENS", "LETTER", "LEVER", "LID", "LIGHT", "LOCK", "LOOM", "LUTE",
+        "MAGNET", "MAIL", "MAP", "MARKER", "MASK", "MAT", "MATCH", "MEDAL", "MIRROR",
+        "MITTEN", "MIXER", "MOP", "MOTOR", "MOUSE", "MUG", "NAIL", "NAPKIN", "NEEDLE",
+        "NEST", "NET", "NOTE", "OAR", "ORGAN", "OVEN", "PAD", "PADDLE", "PAGE", "PAIL",
+        "PAINT", "PAN", "PANTS", "PAPER", "PEARL", "PEG", "PEN", "PENCIL", "PHONE",
+        "PHOTO", "PIANO", "PICK", "PILLOW", "PIN", "PIPE", "PITCHER", "PLATE", "PLIERS",
+        "PLUG", "POCKET", "POLE", "POST", "POT", "POUCH", "PRISM", "PUMP", "PURSE",
+        "QUILT", "RACK", "RADAR", "RADIO", "RAIL", "RAKE", "RAMP", "RAZOR", "REEL",
+        "REMOTE", "RIBBON", "RING", "ROBE", "ROBOT", "ROD", "ROOF", "ROPE", "ROUTER",
+        "RUG", "RULER", "SACK", "SADDLE", "SAFE", "SAIL", "SCALE", "SCARF", "SCHOOL",
+        "SCOOP", "SCREEN", "SCREW", "SCROLL", "SEAT", "SHADE", "SHAWL", "SHEET", "SHELF",
+        "SHIELD", "SHIRT", "SHOE", "SHORTS", "SHOVEL", "SHOWER", "SIGN", "SILK", "SINK",
+        "SKATE", "SKI", "SKIRT", "SKULL", "SLIDE", "SLING", "SOAP", "SOCK", "SOFA",
+        "SPADE", "SPEAKER", "SPEAR", "SPHERE", "SPINDLE", "SPONGE", "SPOOL", "SPOON",
+        "SPRAY", "SPRING", "STAFF", "STAGE", "STAIR", "STAKE", "STAMP", "STAND", "STAPLE",
+        "STATUE", "STICK", "STOOL", "STOVE", "STRAP", "STRAW", "STRING", "SUIT", "SWING",
+        "SWITCH", "SWORD", "TABLE", "TABLET", "TACK", "TAG", "TANK", "TAPE", "TARGET",
+        "TENT", "THREAD", "THRONE", "TICKET", "TIE", "TILE", "TIMER", "TIN", "TIRE",
+        "TISSUE", "TOASTER", "TOILET", "TONGS", "TOOL", "TOOTH", "TOP", "TORCH", "TOWEL",
+        "TOWER", "TOY", "TRAY", "TROPHY", "TROWEL", "TRUMPET", "TRUNK", "TUB", "TUBE",
+        "TUNNEL", "UMBRELLA", "URN", "VALVE", "VASE", "VAULT", "VEIL", "VENT", "VEST",
+        "VIAL", "VIOLIN", "VISOR", "WAGON", "WALL", "WALLET", "WAND", "WATCH", "WHEEL",
+        "WHIP", "WHISK", "WHISTLE", "WICK", "WIG", "WINDOW", "WING", "WIRE", "WRENCH", "YARN", "ZIPPER",
+        // Body & Misc
+        "ANKLE", "ARM", "BACK", "BEARD", "BRAIN", "CHEEK", "CHEST", "CHIN", "EAR",
+        "ELBOW", "EYE", "FACE", "FINGER", "FIST", "FOOT", "HAIR", "HAND", "HEAD",
+        "HEART", "HEEL", "HIP", "JAW", "KNEE", "LEG", "LIP", "LUNG", "MOUTH", "NAIL",
+        "NECK", "NOSE", "PALM", "RIB", "SHIN", "SKIN", "SKULL", "SMILE", "SPINE",
+        "TEETH", "THUMB", "TOE", "TONGUE", "TOOTH", "WAIST", "WRIST",
+        "ANGEL", "ARROW", "ATOM", "BABY", "BADGE", "BARN", "BRIDE", "CHEF", "CHURCH",
+        "CIRCLE", "CLOWN", "CROSS", "CUBE", "DEVIL", "DOCTOR", "DRAGON", "ELF", "FAIRY",
+        "FARM", "GHOST", "GIANT", "KING", "KNIGHT", "MAGIC", "MONEY", "MONSTER", "MUMMY",
+        "MUSIC", "NINJA", "NURSE", "PILOT", "PIRATE", "POLICE", "PRINCE", "QUEEN",
+        "SANTA", "SHERIFF", "SIREN", "SKULL", "SNOWMAN", "SOLDIER", "SPIRAL", "SQUARE",
+        "STORE", "TEMPLE", "THIEF", "TROLL", "UNICORN", "VAMPIRE", "VIKING", "WITCH", "WIZARD", "ZOMBIE"
+    )
+
     private val SIMILAR_GROUPS = listOf("OQCG0D", "IL1JT", "MNHW", "EFB", "PRB8", "UVY", "S5Z2", "KX", "A4")
 
-    /**
-     * Strips pastel/colored highlight bars (pink, blue, green, yellow) leaving crisp black letters on white.
-     * Uses bulk int-array processing (~10-20ms).
-     */
     fun cleanBitmapForOcr(src: Bitmap): Bitmap {
         val w = src.width
         val h = src.height
@@ -233,13 +330,13 @@ object PuzzleSolver {
         }
 
         if (rawCells.size < 16) {
-            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList(), emptyArray())
         }
 
         val rowCenters = clusterCenters(rawCells.map { it.cy }, screenH * 0.025f, minCount = 3)
         val mainRowCenters = keepLargestContiguous(rowCenters, maxGapFactor = 2.0f)
         if (mainRowCenters.size < 4) {
-            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList(), emptyArray())
         }
 
         val rowTol = if (mainRowCenters.size >= 2) medianSpacing(mainRowCenters) * 0.48f else screenH * 0.03f
@@ -250,7 +347,7 @@ object PuzzleSolver {
         val colCenters = clusterCenters(gridCells.map { it.cx }, screenW * 0.035f, minCount = 2)
         val mainColCenters = keepLargestContiguous(colCenters, maxGapFactor = 2.0f)
         if (mainColCenters.size < 4) {
-            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList())
+            return SolveResult(emptyList(), targetWords.toList(), false, emptyList(), emptyList(), emptyArray())
         }
 
         val colTol = if (mainColCenters.size >= 2) medianSpacing(mainColCenters) * 0.48f else screenW * 0.045f
@@ -279,7 +376,7 @@ object PuzzleSolver {
         }
 
         if (targetWords.isEmpty()) {
-            return SolveResult(emptyList(), emptyList(), true, mainRowCenters, mainColCenters)
+            return SolveResult(emptyList(), emptyList(), true, mainRowCenters, mainColCenters, grid)
         }
 
         val moves = mutableListOf<SwipeMove>()
@@ -302,20 +399,106 @@ object PuzzleSolver {
             val fuzzy = findWord(word, grid, maxDiff = maxDiff, maxWildcards = maxWild)
             if (fuzzy != null) moves.add(fuzzy)
         }
-        return SolveResult(moves, targetWords.toList(), true, mainRowCenters, mainColCenters)
+        return SolveResult(moves, targetWords.toList(), true, mainRowCenters, mainColCenters, grid)
     }
 
     /**
-     * Generates fast brute-force swipe segments for missed words (exact target lengths)
-     * or photo-clue levels (common lengths 5, 4, 6, 7, 3, 8).
-     * Since Word Search Explorer has no wrong-swipe penalty, this clears stuck levels overnight.
+     * Scans the grid against the built-in common image-clue dictionary (exact matches only, fast!).
+     */
+    fun findDictionaryMoves(grid: Array<Array<GridCell>>, alreadySwept: MutableSet<String>): List<SwipeMove> {
+        val rCount = grid.size
+        if (rCount < 4) return emptyList()
+        val cCount = grid[0].size
+        if (cCount < 4) return emptyList()
+        val maxDim = maxOf(rCount, cCount)
+
+        val moves = mutableListOf<SwipeMove>()
+        for (word in COMMON_IMAGE_WORDS) {
+            if (word.length > maxDim) continue
+            val hit = findWord(word, grid, maxDiff = 0, maxWildcards = 0) ?: continue
+            val key = "DICT_${word}_${hit.x1.toInt()}_${hit.y1.toInt()}"
+            if (alreadySwept.add(key)) {
+                moves.add(hit)
+            }
+        }
+        // Longer words first (more likely to be real puzzle targets)
+        return moves.sortedByDescending { it.word.length }
+    }
+
+    /**
+     * Smart Anchored Sweep: for missed text words, ranks candidate segments by how many
+     * letters match (first/last letter weighted higher) so missed words are found in seconds!
+     */
+    fun generateAnchoredSweepBatch(
+        grid: Array<Array<GridCell>>,
+        missedWords: List<String>,
+        alreadySwept: MutableSet<String>,
+        batchSize: Int = 45
+    ): List<SwipeMove> {
+        val rCount = grid.size
+        if (rCount < 4) return emptyList()
+        val cCount = grid[0].size
+        if (cCount < 4) return emptyList()
+
+        val candidates = mutableListOf<SweepCandidate>()
+        val seenInBatch = hashSetOf<String>()
+
+        for (word in missedWords) {
+            val len = word.length
+            if (len < 3 || len > maxOf(rCount, cCount)) continue
+            for (r in 0 until rCount) {
+                for (c in 0 until cCount) {
+                    for (d in DIRS) {
+                        val er = r + d[0] * (len - 1)
+                        val ec = c + d[1] * (len - 1)
+                        if (er !in 0 until rCount || ec !in 0 until cCount) continue
+                        val key = "$r,$c->$er,$ec"
+                        if (key in alreadySwept || !seenInBatch.add(key)) continue
+
+                        var score = 0
+                        for (k in 0 until len) {
+                            val gc = grid[r + d[0] * k][c + d[1] * k].ch
+                            val wc = word[k]
+                            if (gc == wc) {
+                                score += if (k == 0 || k == len - 1) 4 else 3
+                            } else if (gc == '?') {
+                                score += 1
+                            } else if (charPenalty(gc, wc) < 0.6) {
+                                score += 2
+                            }
+                        }
+                        if (score >= 2) {
+                            val s = grid[r][c]
+                            val e = grid[er][ec]
+                            candidates.add(SweepCandidate(key, score, SwipeMove("AN_$len", s.cx, s.cy, e.cx, e.cy)))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) return emptyList()
+        candidates.sortByDescending { it.score }
+
+        val out = mutableListOf<SwipeMove>()
+        for (cand in candidates) {
+            if (alreadySwept.add(cand.key)) {
+                out.add(cand.move)
+                if (out.size >= batchSize) break
+            }
+        }
+        return out
+    }
+
+    /**
+     * Generates fast brute-force swipe segments for photo-clue levels or leftover words.
      */
     fun generateSweepBatch(
         rowCenters: List<Float>,
         colCenters: List<Float>,
         targetLengths: List<Int>,
         alreadySwept: MutableSet<String>,
-        batchSize: Int = 22
+        batchSize: Int = 55
     ): List<SwipeMove> {
         val rCount = rowCenters.size
         val cCount = colCenters.size
@@ -325,7 +508,7 @@ object PuzzleSolver {
         val lengths = if (targetLengths.isNotEmpty()) {
             targetLengths.distinct().filter { it in 3..maxDim }
         } else {
-            listOf(5, 4, 6, 7, 3, 8, 9).filter { it <= maxDim }
+            listOf(5, 4, 6, 3, 7, 8, 9).filter { it <= maxDim }
         }
 
         val batch = mutableListOf<SwipeMove>()
@@ -464,4 +647,79 @@ object PuzzleSolver {
         }
         return bestMove
     }
+
+    /**
+     * Matches pipe-separated or plain candidate words (from offline Image Labeling or Cloud AI)
+     * against the detected grid (or an AI-supplied grid mapped onto our row/col centers).
+     */
+    private fun interpolateCenters(start: Float, end: Float, count: Int): List<Float> {
+        if (count <= 0) return emptyList()
+        if (count == 1) return listOf((start + end) / 2f)
+        val step = (end - start) / count
+        return List(count) { i -> start + step * (i + 0.5f) }
+    }
+
+    fun matchCandidateWords(
+        entries: List<String>,
+        ocrGrid: Array<Array<GridCell>>,
+        aiGridRows: List<String>,
+        rowCenters: List<Float>,
+        colCenters: List<Float>,
+        alreadyTried: MutableSet<String>,
+        aiBox: FloatArray? = null,
+        screenW: Int = 1080,
+        screenH: Int = 2400
+    ): List<SwipeMove> {
+        val aiR = aiGridRows.size
+        val aiC = aiGridRows.firstOrNull()?.length ?: 0
+        val aiUniform = aiR >= 4 && aiC >= 4 && aiGridRows.all { it.length == aiC }
+
+        val activeGrid = when {
+            aiUniform && aiR == rowCenters.size && aiC == colCenters.size -> {
+                Array(aiR) { r -> Array(aiC) { c -> GridCell(aiGridRows[r][c], colCenters[c], rowCenters[r]) } }
+            }
+            aiUniform && rowCenters.size >= 2 && colCenters.size >= 2 -> {
+                // Estimate outer edges from ML Kit centers and interpolate AI's exact grid
+                val rStep = (rowCenters.last() - rowCenters.first()) / (rowCenters.size - 1)
+                val cStep = (colCenters.last() - colCenters.first()) / (colCenters.size - 1)
+                val rc = interpolateCenters(rowCenters.first() - rStep / 2f, rowCenters.last() + rStep / 2f, aiR)
+                val cc = interpolateCenters(colCenters.first() - cStep / 2f, colCenters.last() + cStep / 2f, aiC)
+                Array(aiR) { r -> Array(aiC) { c -> GridCell(aiGridRows[r][c], cc[c], rc[r]) } }
+            }
+            aiUniform && aiBox != null -> {
+                val rc = interpolateCenters(aiBox[0] * screenH, aiBox[2] * screenH, aiR)
+                val cc = interpolateCenters(aiBox[1] * screenW, aiBox[3] * screenW, aiC)
+                Array(aiR) { r -> Array(aiC) { c -> GridCell(aiGridRows[r][c], cc[c], rc[r]) } }
+            }
+            else -> ocrGrid
+        }
+
+        if (activeGrid.size < 4 || activeGrid[0].size < 4) return emptyList()
+        val moves = mutableListOf<SwipeMove>()
+
+        for (entry in entries) {
+            val alts = entry.split('|', ' ')
+                .map { it.uppercase().replace(Regex("[^A-Z]"), "") }
+                .filter { it.length >= 3 && it !in IGNORE_WORDS }
+                .sortedByDescending { it.length }
+
+            for (w in alts) {
+                val exact = findWord(w, activeGrid, maxDiff = 0, maxWildcards = 0)
+                if (exact != null) {
+                    val key = "CAND_${w}_${exact.x1.toInt()}_${exact.y1.toInt()}"
+                    if (alreadyTried.add(key)) moves.add(exact)
+                    break
+                }
+                val maxDiff = if (w.length >= 6) 2 else if (w.length >= 4) 1 else 0
+                val fuzzy = if (maxDiff > 0) findWord(w, activeGrid, maxDiff = maxDiff, maxWildcards = 1) else null
+                if (fuzzy != null) {
+                    val key = "CAND_${w}_${fuzzy.x1.toInt()}_${fuzzy.y1.toInt()}"
+                    if (alreadyTried.add(key)) moves.add(fuzzy)
+                    break
+                }
+            }
+        }
+        return moves
+    }
+
 }

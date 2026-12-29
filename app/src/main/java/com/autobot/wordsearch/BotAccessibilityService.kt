@@ -21,6 +21,8 @@ import android.widget.TextView
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -28,6 +30,9 @@ class BotAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val labeler by lazy {
+        ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build())
+    }
 
     private var windowManager: WindowManager? = null
     private var floatBtn: TextView? = null
@@ -38,6 +43,10 @@ class BotAccessibilityService : AccessibilityService() {
     private var stuckCount = 0
     private var solvedLevels = 0
     private var swipedAnyInLevel = false
+    private var seenTextWordsInLevel = false
+    private var dictTriedInLevel = false
+    private var offlineAiTriedInLevel = false
+    private var cloudAiTriedInLevel = false
     private var useCleanedOcr = true
     private var lastActivityMs = 0L
 
@@ -48,14 +57,14 @@ class BotAccessibilityService : AccessibilityService() {
         override fun run() {
             if (!isRunning) return
             val elapsed = System.currentTimeMillis() - lastActivityMs
-            if (elapsed > 50_000L) {
+            if (elapsed > 45_000L) {
                 isBusy = false
                 lastActivityMs = System.currentTimeMillis()
                 updateButtonText("■ RECOVER")
                 launchGame()
-                scheduleNext(4000)
+                scheduleNext(3000)
             }
-            handler.postDelayed(this, 25_000L)
+            handler.postDelayed(this, 20_000L)
         }
     }
 
@@ -80,8 +89,10 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun getPrefs() = getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
     private fun targetPkg() = getPrefs().getString("pkg", "in.playsimple.wordsearch") ?: "in.playsimple.wordsearch"
-    private fun loadWaitMs() = (getPrefs().getInt("load_wait", 6) * 1000L)
-    private fun baseSwipeMs() = getPrefs().getInt("swipe_ms", 320).toLong()
+    private fun loadWaitMs() = (getPrefs().getInt("load_wait", 5) * 1000L)
+    private fun baseSwipeMs() = getPrefs().getInt("swipe_ms", 200).toLong()
+    private fun isPureAi() = getPrefs().getBoolean("pure_ai_mode", true)
+    private fun isTurbo() = getPrefs().getBoolean("turbo_mode", true)
     private fun autoSweepEnabled() = getPrefs().getBoolean("auto_sweep", true)
 
     private fun screenSize(): Pair<Int, Int> {
@@ -183,6 +194,10 @@ class BotAccessibilityService : AccessibilityService() {
     private fun resetLevelTracking() {
         stuckCount = 0
         swipedAnyInLevel = false
+        seenTextWordsInLevel = false
+        dictTriedInLevel = false
+        offlineAiTriedInLevel = false
+        cloudAiTriedInLevel = false
         useCleanedOcr = true
         attemptedWords.clear()
         sweptKeys.clear()
@@ -196,7 +211,7 @@ class BotAccessibilityService : AccessibilityService() {
         setKeepScreenOn(true)
         updateButtonText("■ STOP ($solvedLevels)")
         handler.removeCallbacks(watchdog)
-        handler.postDelayed(watchdog, 25_000L)
+        handler.postDelayed(watchdog, 20_000L)
         launchGame()
         scheduleNext(loadWaitMs())
     }
@@ -219,7 +234,7 @@ class BotAccessibilityService : AccessibilityService() {
             rootInActiveWindow?.packageName?.toString()
         } catch (_: Throwable) {
             null
-        } ?: return true // If unavailable, proceed safely
+        } ?: return true
         return activePkg == targetPkg() ||
             activePkg == packageName ||
             activePkg == "com.android.systemui"
@@ -230,12 +245,11 @@ class BotAccessibilityService : AccessibilityService() {
         isBusy = true
         lastActivityMs = System.currentTimeMillis()
 
-        // Guard: if an ad/notification opened Play Store or Chrome, return to game immediately
         if (!isInTargetApp()) {
             updateButtonText("■ BACK")
             launchGame()
             isBusy = false
-            scheduleNext(3500)
+            scheduleNext(2200)
             return
         }
 
@@ -255,7 +269,7 @@ class BotAccessibilityService : AccessibilityService() {
                         }
                         if (bmp == null || !isRunning) {
                             isBusy = false
-                            scheduleNext(2000)
+                            scheduleNext(1000)
                             return
                         }
                         processBitmap(bmp)
@@ -264,7 +278,7 @@ class BotAccessibilityService : AccessibilityService() {
                     override fun onFailure(errorCode: Int) {
                         isBusy = false
                         updateButtonText("■ RETRY")
-                        scheduleNext(2000)
+                        scheduleNext(1000)
                     }
                 }
             )
@@ -273,7 +287,7 @@ class BotAccessibilityService : AccessibilityService() {
             if (bmp == null || !isRunning) {
                 isBusy = false
                 updateButtonText(if (ScreenCaptureService.isReady) "■ WAIT..." else "■ NO CAP")
-                scheduleNext(1500)
+                scheduleNext(800)
                 return
             }
             processBitmap(bmp)
@@ -308,7 +322,21 @@ class BotAccessibilityService : AccessibilityService() {
                         return@addOnSuccessListener
                     }
 
-                    // On puzzle grid: filter already attempted words
+                    // Track if this level has text words (vs. image-clue level)
+                    if (result.unsolvedWords.isNotEmpty()) {
+                        seenTextWordsInLevel = true
+                    }
+
+                    // 0. PURE AI-FIRST MODE: send directly to Vision AI for 100% accuracy (text + photo clues)
+                    if (isPureAi() && !cloudAiTriedInLevel && AiVisionHelper.hasAiConfigured(this)) {
+                        cloudAiTriedInLevel = true
+                        val jpeg = AiVisionHelper.compressToJpeg(originalBitmap, 960, 82)
+                        updateButtonText("■ PURE AI...")
+                        runCloudAi(jpeg, result)
+                        return@addOnSuccessListener
+                    }
+
+                    // 1. Standard OCR-matched text words
                     val newMoves = result.moves.filter { it.word !in attemptedWords }
                     if (newMoves.isNotEmpty()) {
                         stuckCount = 0
@@ -320,55 +348,126 @@ class BotAccessibilityService : AccessibilityService() {
                         return@addOnSuccessListener
                     }
 
-                    // All words cleared and we swiped in this level
-                    if (result.unsolvedWords.isEmpty() && swipedAnyInLevel) {
+                    // 2. If this WAS a text-word level and now 0 unsolved words remain -> DONE!
+                    if (seenTextWordsInLevel && result.unsolvedWords.isEmpty() && swipedAnyInLevel) {
                         stuckCount++
-                        if (stuckCount >= 2) {
+                        if (stuckCount >= 2 || isTurbo()) {
                             solvedLevels++
                             resetLevelTracking()
                             updateButtonText("■ DONE ($solvedLevels)")
-                            handler.postDelayed({ closeAndReopenGame() }, 1400)
+                            handler.postDelayed({ closeAndReopenGame() }, if (isTurbo()) 700L else 1200L)
                         } else {
                             isBusy = false
-                            scheduleNext(1600)
+                            scheduleNext(900)
                         }
                         return@addOnSuccessListener
                     }
 
-                    // Try alternating OCR mode once (cleaned B&W <-> original)
+                    // 3. Toggle OCR mode once (B&W <-> original) to catch missed words
                     stuckCount++
                     if (stuckCount == 1) {
                         useCleanedOcr = !useCleanedOcr
                         isBusy = false
                         updateButtonText("■ OCR2")
-                        scheduleNext(800)
+                        scheduleNext(350)
                         return@addOnSuccessListener
                     }
 
-                    // Overnight Auto-Sweep: handles missed OCR words & photo-clue levels automatically!
-                    if (autoSweepEnabled()) {
-                        val remainingLengths = result.unsolvedWords
-                            .filter { it !in attemptedWords }
-                            .map { it.length }
-                            .ifEmpty { result.unsolvedWords.map { it.length } }
+                    // 4. IMAGE-CLUE LEVEL (no text words ever seen on this grid!)
+                    if (!seenTextWordsInLevel) {
+                        // 4a. Offline ML Kit Image Labeling (100% unlimited, 0 API)
+                        if (!offlineAiTriedInLevel) {
+                            offlineAiTriedInLevel = true
+                            val clueTop = (h * 0.11f).toInt().coerceIn(0, originalBitmap.height - 1)
+                            val clueH = (h * 0.24f).toInt().coerceIn(1, originalBitmap.height - clueTop)
+                            val clueCrop = Bitmap.createBitmap(originalBitmap, 0, clueTop, originalBitmap.width, clueH)
+                            updateButtonText("■ AI IMG...")
+                            runOfflineImageLabeling(clueCrop, result)
+                            return@addOnSuccessListener
+                        }
+                        // 4b. Optional Hybrid Cloud AI (auto-rotates keys)
+                        if (!cloudAiTriedInLevel && AiVisionHelper.hasAiConfigured(this)) {
+                            cloudAiTriedInLevel = true
+                            val jpeg = AiVisionHelper.compressToJpeg(originalBitmap, 1024, 80)
+                            updateButtonText("■ CLOUD AI")
+                            runCloudAi(jpeg, result)
+                            return@addOnSuccessListener
+                        }
+                        // 4c. Built-in 500+ word dictionary
+                        if (!dictTriedInLevel) {
+                            dictTriedInLevel = true
+                            val dictMoves = PuzzleSolver.findDictionaryMoves(result.grid, sweptKeys)
+                            if (dictMoves.isNotEmpty()) {
+                                swipedAnyInLevel = true
+                                updateButtonText("■ IMG ${dictMoves.size}W")
+                                executeMoves(dictMoves, 0, fastMode = true)
+                                return@addOnSuccessListener
+                            }
+                        }
+                        if (autoSweepEnabled()) {
+                            val batch = PuzzleSolver.generateSweepBatch(
+                                rowCenters = result.rowCenters,
+                                colCenters = result.colCenters,
+                                targetLengths = emptyList(),
+                                alreadySwept = sweptKeys,
+                                batchSize = 55
+                            )
+                            if (batch.isNotEmpty()) {
+                                swipedAnyInLevel = true
+                                updateButtonText("■ IMG SW (${sweptKeys.size})")
+                                executeMoves(batch, 0, fastMode = true)
+                                return@addOnSuccessListener
+                            }
+                        }
+                        // Only restart if entire sweep is exhausted
+                        resetLevelTracking()
+                        updateButtonText("■ RESET")
+                        closeAndReopenGame()
+                        return@addOnSuccessListener
+                    }
 
-                        val sweepBatch = PuzzleSolver.generateSweepBatch(
+                    // 5. TEXT LEVEL WITH 1-2 MISSED WORDS -> Cloud AI (if keys added) then Smart Anchored Sweep!
+                    if (!cloudAiTriedInLevel && AiVisionHelper.hasAiConfigured(this)) {
+                        cloudAiTriedInLevel = true
+                        val jpeg = AiVisionHelper.compressToJpeg(originalBitmap, 1024, 80)
+                        updateButtonText("■ CLOUD AI")
+                        runCloudAi(jpeg, result)
+                        return@addOnSuccessListener
+                    }
+                    if (autoSweepEnabled()) {
+                        val missed = result.unsolvedWords.filter { it !in attemptedWords }
+                            .ifEmpty { result.unsolvedWords }
+
+                        val anchored = PuzzleSolver.generateAnchoredSweepBatch(
+                            grid = result.grid,
+                            missedWords = missed,
+                            alreadySwept = sweptKeys,
+                            batchSize = 45
+                        )
+                        if (anchored.isNotEmpty()) {
+                            swipedAnyInLevel = true
+                            updateButtonText("■ FAST (${sweptKeys.size})")
+                            executeMoves(anchored, 0, fastMode = true)
+                            return@addOnSuccessListener
+                        }
+
+                        // Fallback to full length-based sweep
+                        val lengths = missed.map { it.length }
+                        val batch = PuzzleSolver.generateSweepBatch(
                             rowCenters = result.rowCenters,
                             colCenters = result.colCenters,
-                            targetLengths = remainingLengths,
+                            targetLengths = lengths,
                             alreadySwept = sweptKeys,
-                            batchSize = 22
+                            batchSize = 50
                         )
-                        if (sweepBatch.isNotEmpty()) {
+                        if (batch.isNotEmpty()) {
                             swipedAnyInLevel = true
-                            useCleanedOcr = true
                             updateButtonText("■ SWEEP (${sweptKeys.size})")
-                            executeMoves(sweepBatch, 0, fastMode = true)
+                            executeMoves(batch, 0, fastMode = true)
                             return@addOnSuccessListener
                         }
                     }
 
-                    // If sweep exhausted or disabled, restart game cleanly (never hard-stop overnight!)
                     resetLevelTracking()
                     updateButtonText("■ RESET")
                     closeAndReopenGame()
@@ -381,8 +480,93 @@ class BotAccessibilityService : AccessibilityService() {
                 if (ocrBitmap !== originalBitmap && !ocrBitmap.isRecycled) ocrBitmap.recycle()
                 if (!originalBitmap.isRecycled) originalBitmap.recycle()
                 isBusy = false
-                scheduleNext(2000)
+                scheduleNext(1000)
             }
+    }
+
+    private fun runOfflineImageLabeling(clueCrop: Bitmap, result: SolveResult) {
+        val cols = 4
+        val tileW = (clueCrop.width / cols).coerceAtLeast(1)
+        val crops = mutableListOf<Bitmap>()
+        crops.add(clueCrop)
+        for (i in 0 until cols) {
+            val x = (i * tileW).coerceIn(0, clueCrop.width - 1)
+            val w = if (i == cols - 1) clueCrop.width - x else tileW
+            if (w > 10 && clueCrop.height > 10) {
+                crops.add(Bitmap.createBitmap(clueCrop, x, 0, w, clueCrop.height))
+            }
+        }
+
+        val collectedLabels = mutableListOf<String>()
+        fun processNext(idx: Int) {
+            if (!isRunning || idx >= crops.size) {
+                crops.forEach { if (!it.isRecycled) it.recycle() }
+                if (!isRunning) { isBusy = false; return }
+                val moves = PuzzleSolver.matchCandidateWords(
+                    entries = collectedLabels,
+                    ocrGrid = result.grid,
+                    aiGridRows = emptyList(),
+                    rowCenters = result.rowCenters,
+                    colCenters = result.colCenters,
+                    alreadyTried = sweptKeys
+                )
+                if (moves.isNotEmpty()) {
+                    swipedAnyInLevel = true
+                    updateButtonText("■ ML ${moves.size}W")
+                    executeMoves(moves, 0, fastMode = true)
+                } else {
+                    isBusy = false
+                    scheduleNext(150)
+                }
+                return
+            }
+            val img = InputImage.fromBitmap(crops[idx], 0)
+            labeler.process(img)
+                .addOnSuccessListener { labels ->
+                    for (lbl in labels) {
+                        val t = lbl.text.trim()
+                        if (t.isNotEmpty()) collectedLabels.add(t)
+                    }
+                    processNext(idx + 1)
+                }
+                .addOnFailureListener {
+                    processNext(idx + 1)
+                }
+        }
+        processNext(0)
+    }
+
+    private fun runCloudAi(jpegBytes: ByteArray, result: SolveResult) {
+        lastActivityMs = System.currentTimeMillis()
+        Thread {
+            val aiRes = AiVisionHelper.querySync(this, jpegBytes)
+            handler.post {
+                lastActivityMs = System.currentTimeMillis()
+                if (!isRunning) { isBusy = false; return@post }
+                if (aiRes != null) {
+                    val (sw, sh) = screenSize()
+                    val moves = PuzzleSolver.matchCandidateWords(
+                        entries = aiRes.words,
+                        ocrGrid = result.grid,
+                        aiGridRows = aiRes.gridRows,
+                        rowCenters = result.rowCenters,
+                        colCenters = result.colCenters,
+                        alreadyTried = sweptKeys,
+                        aiBox = aiRes.box,
+                        screenW = sw,
+                        screenH = sh
+                    )
+                    if (moves.isNotEmpty()) {
+                        swipedAnyInLevel = true
+                        updateButtonText("■ AI ${moves.size}W")
+                        executeMoves(moves, 0, fastMode = true)
+                        return@post
+                    }
+                }
+                isBusy = false
+                scheduleNext(200)
+            }
+        }.start()
     }
 
     private fun handleNonGridScreen(visionText: com.google.mlkit.vision.text.Text, w: Int, h: Int) {
@@ -390,16 +574,15 @@ class BotAccessibilityService : AccessibilityService() {
             solvedLevels++
             resetLevelTracking()
             updateButtonText("■ DONE ($solvedLevels)")
-            handler.postDelayed({ closeAndReopenGame() }, 1200)
+            handler.postDelayed({ closeAndReopenGame() }, if (isTurbo()) 600L else 1100L)
             return
         }
 
-        // Toggle OCR mode on first miss (in case B&W washed out a colored screen)
         if (useCleanedOcr && stuckCount == 0) {
             useCleanedOcr = false
             stuckCount++
             isBusy = false
-            scheduleNext(900)
+            scheduleNext(450)
             return
         }
 
@@ -409,19 +592,18 @@ class BotAccessibilityService : AccessibilityService() {
             updateButtonText("■ TAP")
             tap(btn.x, btn.y) {
                 isBusy = false
-                scheduleNext(2500)
+                scheduleNext(1500)
             }
         } else if (stuckCount == 4) {
             updateButtonText("■ BACK")
             performGlobalAction(GLOBAL_ACTION_BACK)
             isBusy = false
-            scheduleNext(2000)
+            scheduleNext(1200)
         } else if (stuckCount == 5) {
-            // Try common ad/popup close X in top-right corner
             updateButtonText("■ CLOSE X")
             tap(w * 0.92f, h * 0.06f) {
                 isBusy = false
-                scheduleNext(2000)
+                scheduleNext(1200)
             }
         } else if (stuckCount >= 7) {
             resetLevelTracking()
@@ -429,7 +611,7 @@ class BotAccessibilityService : AccessibilityService() {
             closeAndReopenGame()
         } else {
             isBusy = false
-            scheduleNext(2000)
+            scheduleNext(1100)
         }
     }
 
@@ -440,13 +622,30 @@ class BotAccessibilityService : AccessibilityService() {
         if (index >= moves.size) {
             isBusy = false
             updateButtonText("■ CHECK...")
-            scheduleNext(if (fastMode) 900L else 1600L)
+            val checkDelay = when {
+                fastMode && isTurbo() -> 350L
+                fastMode -> 700L
+                isTurbo() -> 650L
+                else -> 1300L
+            }
+            scheduleNext(checkDelay)
             return
         }
 
         val m = moves[index]
-        val dur = if (fastMode) 135L else (baseSwipeMs() + Random.nextLong(-40, 80)).coerceAtLeast(150L)
-        val gap = if (fastMode) 85L else 360L
+        val turbo = isTurbo()
+        val dur = when {
+            fastMode && turbo -> 70L
+            fastMode -> 120L
+            turbo -> 125L + Random.nextLong(-15, 25)
+            else -> (baseSwipeMs() + Random.nextLong(-30, 50)).coerceAtLeast(130L)
+        }
+        val gap = when {
+            fastMode && turbo -> 30L
+            fastMode -> 70L
+            turbo -> 85L
+            else -> 260L
+        }
 
         swipe(m.x1, m.y1, m.x2, m.y2, dur) {
             handler.postDelayed({ executeMoves(moves, index + 1, fastMode) }, gap)
@@ -460,7 +659,7 @@ class BotAccessibilityService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_RECENTS)
         handler.postDelayed({
             if (!isRunning) { isBusy = false; return@postDelayed }
-            swipe(w * 0.5f, h * 0.65f, w * 0.5f, h * 0.12f, 260) {
+            swipe(w * 0.5f, h * 0.65f, w * 0.5f, h * 0.12f, 180) {
                 handler.postDelayed({
                     if (!isRunning) { isBusy = false; return@postDelayed }
                     performGlobalAction(GLOBAL_ACTION_HOME)
@@ -470,10 +669,10 @@ class BotAccessibilityService : AccessibilityService() {
                         isBusy = false
                         updateButtonText("■ STOP ($solvedLevels)")
                         scheduleNext(loadWaitMs())
-                    }, 1200)
-                }, 900)
+                    }, 650)
+                }, 500)
             }
-        }, 900)
+        }, 550)
     }
 
     private fun launchGame() {
@@ -484,7 +683,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun tap(x: Float, y: Float, onDone: () -> Unit) {
-        swipe(x, y, x + 1f, y + 1f, 80, onDone)
+        swipe(x, y, x + 1f, y + 1f, 60, onDone)
     }
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long, onDone: () -> Unit) {

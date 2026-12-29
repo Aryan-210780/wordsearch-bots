@@ -98,7 +98,7 @@ class ScreenCaptureService : Service() {
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastCopyTime < 450L) return@setOnImageAvailableListener
+                if (now - lastCopyTime < 150L) return@setOnImageAvailableListener
                 lastCopyTime = now
 
                 val plane = img.planes[0]
