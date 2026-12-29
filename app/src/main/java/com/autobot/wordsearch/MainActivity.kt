@@ -94,8 +94,22 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     btnTestKey.isEnabled = true
                     btnTestKey.text = "Test Key"
-                    tvKeyStatus.text = msg
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    tvKeyStatus.text = msg.lineSequence().firstOrNull() ?: msg
+                    if (msg.startsWith("Key OK") || msg.startsWith("Key valid")) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    } else {
+                        val tv = TextView(this).apply {
+                            text = msg
+                            setPadding(48, 32, 48, 16)
+                            setTextIsSelectable(true)
+                            textSize = 13f
+                        }
+                        androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("Test Key Error Details")
+                            .setView(tv)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             }.start()
         }

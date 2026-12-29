@@ -65,8 +65,8 @@ object GeminiClient {
     }
 
     private fun endpointsFor(key: String, model: String): List<Pair<String, String>> {
-        val aiStudio = "AIStudio" to "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
-        val vertex = "Vertex" to "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent?key=$key"
+        val aiStudio = "AIStudio" to "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        val vertex = "Vertex" to "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent"
         return if (key.startsWith("AQ.")) listOf(aiStudio, vertex) else listOf(aiStudio)
     }
 
@@ -122,7 +122,7 @@ object GeminiClient {
                         continue
                     }
                     try {
-                        val puzzle = callGemini(epUrl, b64)
+                        val puzzle = callGemini(epUrl, key, b64)
                         if (puzzle != null) {
                             prefs.edit().putInt("gemini_key_idx", (idx + 1) % keys.size).apply()
                             return GeminiOutcome.Success(puzzle)
@@ -174,30 +174,26 @@ object GeminiClient {
                 put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK")))
             }))
         }
-        var lastErr = "Test fail hua. Internet ya key check karo."
+        val errors = linkedMapOf<String, String>()
         for (model in MODELS) {
             for ((epName, epUrl) in endpointsFor(key, model)) {
                 try {
-                    postJson(URL(epUrl), payload.toString(), 10_000)
+                    postJson(URL(epUrl), payload.toString(), 10_000, key)
                     return "Key OK! ($epName / $model) • Total ${keys.size} key(s) ready"
                 } catch (e: HttpErr) {
                     if (e.code == 429) return "Key valid hai par 429 limit par hai ($epName / $model)"
-                    if (e.code == 400 || e.code == 401 || e.code == 403) {
-                        lastErr = "$epName invalid/blocked (HTTP ${e.code})"
-                    } else {
-                        lastErr = "$epName HTTP ${e.code}"
-                    }
+                    errors.putIfAbsent(epName, "[$epName $model] HTTP ${e.code}: ${e.detail}")
                 } catch (t: Throwable) {
-                    lastErr = "Network error: ${t.javaClass.simpleName}"
+                    errors.putIfAbsent(epName, "[$epName] ${t.javaClass.simpleName}: ${t.message ?: ""}")
                 }
             }
         }
-        return lastErr
+        return if (errors.isEmpty()) "Test fail hua. Internet ya key check karo." else errors.values.joinToString("\n\n")
     }
 
-    private class HttpErr(val code: Int) : Exception("HTTP $code")
+    private class HttpErr(val code: Int, val detail: String) : Exception("HTTP $code: $detail")
 
-    private fun callGemini(endpointUrl: String, b64: String): GeminiPuzzle? {
+    private fun callGemini(endpointUrl: String, apiKey: String, b64: String): GeminiPuzzle? {
         val url = URL(endpointUrl)
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
@@ -214,7 +210,7 @@ object GeminiClient {
                 put("responseMimeType", "application/json")
             })
         }
-        val body = postJson(url, payload.toString(), 22_000)
+        val body = postJson(url, payload.toString(), 22_000, apiKey)
         val root = JSONObject(body)
         val text = root.optJSONArray("candidates")
             ?.optJSONObject(0)
@@ -225,20 +221,38 @@ object GeminiClient {
         return parsePuzzleJson(text)
     }
 
-    private fun postJson(url: URL, jsonBody: String, timeoutMs: Int): String {
+    private fun extractErrorMessage(resp: String): String {
+        return try {
+            val err = JSONObject(resp).optJSONObject("error")
+            val msg = err?.optString("message", "")?.trim().orEmpty()
+            val status = err?.optString("status", "")?.trim().orEmpty()
+            when {
+                msg.isNotEmpty() && status.isNotEmpty() -> "$status - $msg"
+                msg.isNotEmpty() -> msg
+                else -> resp.take(220)
+            }
+        } catch (_: Throwable) {
+            resp.take(220)
+        }
+    }
+
+    private fun postJson(url: URL, jsonBody: String, timeoutMs: Int, apiKey: String? = null): String {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
             readTimeout = timeoutMs
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
+            if (!apiKey.isNullOrBlank()) {
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
         }
         try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw HttpErr(code)
+            if (code !in 200..299) throw HttpErr(code, extractErrorMessage(resp))
             return resp
         } finally {
             conn.disconnect()
