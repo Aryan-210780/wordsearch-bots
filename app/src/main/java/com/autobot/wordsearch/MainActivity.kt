@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbOrFree: CheckBox
     private lateinit var etPackage: EditText
     private lateinit var etLoadWait: EditText
+    private lateinit var cbOfflineOnly: CheckBox
     private lateinit var cbTurbo: CheckBox
     private lateinit var cbAutoRestart: CheckBox
 
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        DictionaryEngine.preloadAsync(this)
 
         tvStatus = findViewById(R.id.tvStatus)
         tvKeyStatus = findViewById(R.id.tvKeyStatus)
@@ -81,6 +83,7 @@ class MainActivity : AppCompatActivity() {
         cbOrFree = findViewById(R.id.cbOrFree)
         etPackage = findViewById(R.id.etPackage)
         etLoadWait = findViewById(R.id.etLoadWait)
+        cbOfflineOnly = findViewById(R.id.cbOfflineOnly)
         cbTurbo = findViewById(R.id.cbTurbo)
         cbAutoRestart = findViewById(R.id.cbAutoRestart)
 
@@ -103,6 +106,7 @@ class MainActivity : AppCompatActivity() {
         cbOrFree.isChecked = prefs.getBoolean("or_free_only", true)
         etPackage.setText(prefs.getString("pkg", "in.playsimple.wordsearch"))
         etLoadWait.setText(prefs.getInt("load_wait", 5).toString())
+        cbOfflineOnly.isChecked = prefs.getBoolean("offline_only", true)
         cbTurbo.isChecked = prefs.getBoolean("turbo_mode", true)
         cbAutoRestart.isChecked = prefs.getBoolean("auto_restart", true)
 
@@ -140,6 +144,7 @@ class MainActivity : AppCompatActivity() {
                 .putBoolean("or_free_only", cbOrFree.isChecked)
                 .putString("pkg", pkg)
                 .putInt("load_wait", wait)
+                .putBoolean("offline_only", cbOfflineOnly.isChecked)
                 .putBoolean("turbo_mode", cbTurbo.isChecked)
                 .putBoolean("auto_restart", cbAutoRestart.isChecked)
                 .apply()
@@ -205,8 +210,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (!AiRouter.hasConfiguredKeys(this)) {
-                Toast.makeText(this, "Pehle Gemini ya OpenRouter key paste karke Save karein!", Toast.LENGTH_LONG).show()
-                return@setOnClickListener
+                Toast.makeText(this, "No AI key — Offline Dictionary Mode me start ho raha hai!", Toast.LENGTH_SHORT).show()
             }
             val pkg = etPackage.text.toString().trim().ifEmpty { "in.playsimple.wordsearch" }
             val intent = packageManager.getLaunchIntentForPackage(pkg)
@@ -353,9 +357,10 @@ class MainActivity : AppCompatActivity() {
         val orCount = OpenRouterClient.getKeys(this).size
         val hasKeys = AiRouter.hasConfiguredKeys(this)
 
-        tvKeyStatus.text = "Gemini: $gemCount key(s) | OpenRouter: $orCount key(s)"
+        val dictTag = if (DictionaryEngine.isLoaded) "${DictionaryEngine.wordCount / 1000}k words" else "loading..."
+        tvKeyStatus.text = "Gemini: $gemCount | OpenRouter: $orCount | Dict: $dictTag"
 
-        if (accOn && capOn && hasKeys) {
+        if (accOn && capOn) {
             tvStatus.text = "Status: READY (Sab ON hai)"
             tvStatus.setTextColor(Color.parseColor("#059669"))
         } else if (!accOn && !capOn) {

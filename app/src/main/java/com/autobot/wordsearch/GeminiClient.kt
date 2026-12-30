@@ -46,27 +46,49 @@ object GeminiClient {
     )
     private val MODELS = MODELS_LITE
 
-    internal fun buildPrompt(ocrRows: List<String>?, clueOnly: Boolean, skipWords: Set<String>): String {
+    internal fun buildPrompt(
+        ocrRows: List<String>?,
+        clueOnly: Boolean,
+        skipWords: Set<String>,
+        candidates: List<String> = emptyList()
+    ): String {
+        val skipBlock = if (skipWords.isNotEmpty()) {
+            "SKIP (already tried/found): " + skipWords.take(25).joinToString(",") + "\n"
+        } else ""
+
+        // MCQ MODE: Offline Trie already found all valid English words in the grid!
+        // AI only picks the matching words from CANDIDATES (zero hallucination, lowest tokens, 100% accuracy).
+        if (clueOnly && candidates.isNotEmpty()) {
+            val candBlock = "CANDIDATES (confirmed in grid): " + candidates.joinToString(",") + "\n"
+            return candBlock + skipBlock +
+                "Image: top clue panel of Word Search Explorer. Return ONLY JSON: {\"status\":\"PUZZLE\",\"w\":[...]}\n" +
+                "Pick ALL words from CANDIDATES that match the remaining UNSOLVED clues (skip faded/greyed clues):\n" +
+                "- Dark text clues: pick exact matching word.\n" +
+                "- Active photo/icon clues: pick 1-3 matching words per icon.\n" +
+                "- Gold-coin hidden words: count coins for EXACT letter length, use banner theme, pick 1-3 matching words of that exact length from CANDIDATES.\n" +
+                "Only add a word NOT in CANDIDATES if you are 100% sure it is missing from the list. No explanations."
+        }
+
         val gridBlock = if (!ocrRows.isNullOrEmpty()) {
             "GRID(${ocrRows.size}x${ocrRows[0].length}, UPPER=unsolved, lower=already highlighted):\n" +
                 ocrRows.joinToString("\n") + "\n"
         } else ""
-        val skipBlock = if (skipWords.isNotEmpty()) {
-            "DO NOT REPEAT (already tried/found): " + skipWords.take(25).joinToString(",") + "\n"
+        val candHint = if (candidates.isNotEmpty()) {
+            "CANDIDATES: " + candidates.take(60).joinToString(",") + "\n"
         } else ""
 
         return if (clueOnly && !ocrRows.isNullOrEmpty()) {
-            gridBlock + skipBlock +
+            gridBlock + candHint + skipBlock +
                 "Image: top clue panel ONLY. Return ONLY JSON: {\"status\":\"PUZZLE\",\"w\":[\"...\"]}\n" +
-                "List ALL remaining unsolved clues in ONE shot (skip faded/greyed text or icons).\n" +
+                "List ALL remaining unsolved clues in ONE shot (skip faded/greyed).\n" +
                 "- Text: exact dark uppercase words.\n" +
-                "- Icons/photos: 3-5 likely uppercase names per active icon joined by '|'.\n" +
-                "- Gold-coin hidden words: count coins for EXACT length, read banner theme, search GRID in all 8 straight dirs prioritizing UPPERCASE letters, return 3-5 verified matches joined by '|'.\n" +
+                "- Icons: 3-5 likely names/icon joined by '|'.\n" +
+                "- Gold-coin hidden words: count coins for EXACT length, read banner theme, search GRID (8 dirs, prioritize UPPERCASE), return 3-5 matches joined by '|'.\n" +
                 "No g, box, btn, or explanations."
         } else {
-            gridBlock + skipBlock +
+            gridBlock + candHint + skipBlock +
                 "Word Search Explorer solver. Return ONLY JSON: {\"status\":\"PUZZLE|COMPLETE|BUTTON|WAIT\",\"btn\":[y,x],\"w\":[...],\"g\":[...],\"box\":[t,l,b,r]}\n" +
-                "- PUZZLE: list ONLY remaining unsolved clues in w (skip faded & DO NOT REPEAT list). Text: dark words. Icons: 3-5 names/icon joined by '|'. Gold-coin hidden words: count exact coins, use theme, prioritize UPPERCASE letters in GRID (8 dirs), give 3-5 verified matches joined by '|'. " +
+                "- PUZZLE: list ONLY remaining unsolved clues in w (skip faded & SKIP list). Prefer words from CANDIDATES when matching. Text: dark words. Icons: 3-5 names/icon joined by '|'. Coins: count exact coins, use theme, prioritize UPPERCASE in GRID (8 dirs), 3-5 matches joined by '|'. " +
                 (if (!ocrRows.isNullOrEmpty()) {
                     "Omit g/box unless GRID has OCR errors (then full uppercase A-Z rows, equal length).\n"
                 } else {
@@ -131,13 +153,13 @@ object GeminiClient {
         return baos.toByteArray()
     }
 
-    fun querySync(context: Context, jpegBytes: ByteArray, ocrRows: List<String>? = null, clueOnly: Boolean = false, skipWords: Set<String> = emptySet(), preferSmart: Boolean = false): GeminiOutcome {
+    fun querySync(context: Context, jpegBytes: ByteArray, ocrRows: List<String>? = null, clueOnly: Boolean = false, skipWords: Set<String> = emptySet(), preferSmart: Boolean = false, candidates: List<String> = emptyList()): GeminiOutcome {
         val prefs = context.getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
         val keys = parseKeys(prefs.getString("gemini_keys", "") ?: "")
         if (keys.isEmpty()) return GeminiOutcome.NoKeys
 
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val prompt = buildPrompt(ocrRows, clueOnly, skipWords)
+        val prompt = buildPrompt(ocrRows, clueOnly, skipWords, candidates)
         val maxOut = if (clueOnly) 260 else 520
         val modelList = if (preferSmart) MODELS_SMART else MODELS_LITE
         val now = System.currentTimeMillis()

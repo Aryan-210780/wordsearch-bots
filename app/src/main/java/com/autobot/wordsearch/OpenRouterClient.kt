@@ -157,7 +157,8 @@ object OpenRouterClient {
         ocrRows: List<String>? = null,
         clueOnly: Boolean = false,
         skipWords: Set<String> = emptySet(),
-        preferSmart: Boolean = false
+        preferSmart: Boolean = false,
+        candidates: List<String> = emptyList()
     ): GeminiOutcome {
         val prefs = context.getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
         val keys = parseKeys(prefs.getString("openrouter_keys", "") ?: "")
@@ -172,7 +173,7 @@ object OpenRouterClient {
         }.toList()
 
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val prompt = GeminiClient.buildPrompt(ocrRows, clueOnly, skipWords)
+        val prompt = GeminiClient.buildPrompt(ocrRows, clueOnly, skipWords, candidates)
         val maxOut = if (clueOnly) 280 else 540
         val now = System.currentTimeMillis()
         val startIdx = (prefs.getInt("openrouter_key_idx", 0) % keys.size).coerceAtLeast(0)
@@ -350,20 +351,21 @@ object AiRouter {
         ocrRows: List<String>? = null,
         clueOnly: Boolean = false,
         skipWords: Set<String> = emptySet(),
-        preferSmart: Boolean = false
+        preferSmart: Boolean = false,
+        candidates: List<String> = emptyList()
     ): GeminiOutcome {
         return when (getProvider(context)) {
-            "gemini" -> GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
-            "openrouter" -> OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
+            "gemini" -> GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
+            "openrouter" -> OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
             "auto_or" -> {
-                val first = OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
+                val first = OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
                 if (first is GeminiOutcome.Success || GeminiClient.getKeys(context).isEmpty()) return first
-                GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
+                GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
             }
             else -> { // "auto_gem"
-                val first = GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
+                val first = GeminiClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
                 if (first is GeminiOutcome.Success || OpenRouterClient.getKeys(context).isEmpty()) return first
-                OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart)
+                OpenRouterClient.querySync(context, jpegBytes, ocrRows, clueOnly, skipWords, preferSmart, candidates)
             }
         }
     }

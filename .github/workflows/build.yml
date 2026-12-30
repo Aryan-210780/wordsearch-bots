@@ -12,6 +12,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Download Offline English Dictionary
+        run: |
+          mkdir -p app/src/main/assets
+          if curl -fsSL --retry 2 "https://raw.githubusercontent.com/dolph/dictionary/master/enable1.txt" -o /tmp/raw_words.txt; then
+            echo "Downloaded enable1.txt"
+          elif curl -fsSL --retry 2 "https://raw.githubusercontent.com/dwyl/english-words/master/words_alpha.txt" -o /tmp/raw_words.txt; then
+            echo "Downloaded words_alpha.txt"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq wamerican
+            cp /usr/share/dict/words /tmp/raw_words.txt
+            echo "Used wamerican fallback"
+          fi
+          tr -d '\r' < /tmp/raw_words.txt | tr '[:lower:]' '[:upper:]' | grep -E '^[A-Z]{3,14}$' | sort -u > app/src/main/assets/words.txt
+          echo "Dictionary word count: $(wc -l < app/src/main/assets/words.txt)"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

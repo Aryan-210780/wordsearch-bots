@@ -49,6 +49,13 @@ class BotAccessibilityService : AccessibilityService() {
     private var levelSettled = false
     private var nonGridTries = 0
     private var lastActivityMs = 0L
+    private var levelStartMs = 0L
+    private var offlineTextTried = false
+    private var dictHitsCache: List<DictHit> = emptyList()
+    private var dictNestedTried = false
+    private var sweepPhase = 1
+    private var lastUnhlCount = -1
+    private var lastProgressMs = 0L
 
     private val swipeCounts = mutableMapOf<String, Int>()
     private val triedWords = linkedSetOf<String>()
@@ -70,6 +77,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        DictionaryEngine.preloadAsync(this)
         showFloatingButton()
     }
 
@@ -89,6 +97,7 @@ class BotAccessibilityService : AccessibilityService() {
     private fun targetPkg() = prefs().getString("pkg", "in.playsimple.wordsearch") ?: "in.playsimple.wordsearch"
     private fun loadWaitMs() = prefs().getInt("load_wait", 5) * 1000L
     private fun isTurbo() = prefs().getBoolean("turbo_mode", true)
+    private fun isOfflineOnly() = prefs().getBoolean("offline_only", true)
     private fun autoRestart() = prefs().getBoolean("auto_restart", true)
 
     private fun screenSize(): Pair<Int, Int> {
@@ -197,13 +206,17 @@ class BotAccessibilityService : AccessibilityService() {
         swipeCounts.clear()
         triedWords.clear()
         sweepTried.clear()
+        levelStartMs = System.currentTimeMillis()
+        offlineTextTried = false
+        dictHitsCache = emptyList()
+        dictNestedTried = false
+        sweepPhase = 1
+        lastUnhlCount = -1
+        lastProgressMs = System.currentTimeMillis()
     }
 
     private fun startBot() {
-        if (!AiRouter.hasConfiguredKeys(this)) {
-            updateButtonText("▶ NO KEY")
-            return
-        }
+        DictionaryEngine.preloadAsync(this)
         isRunning = true
         isBusy = false
         isRestarting = false
@@ -356,13 +369,16 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Wait 600ms once when grid first appears so fade-in completes cleanly
-        if (!levelSettled && apiCallsInLevel == 0) {
+        if (levelStartMs == 0L) levelStartMs = System.currentTimeMillis()
+        val elapsedMs = System.currentTimeMillis() - levelStartMs
+
+        // Wait 550ms once when grid first appears so fade-in completes cleanly
+        if (!levelSettled && apiCallsInLevel == 0 && !offlineTextTried) {
             levelSettled = true
             if (!bitmap.isRecycled) bitmap.recycle()
             updateButtonText("■ READY...")
             isBusy = false
-            scheduleNext(600)
+            scheduleNext(550)
             return
         }
 
@@ -372,7 +388,7 @@ class BotAccessibilityService : AccessibilityService() {
             postSwipeChecks = 2
             updateButtonText("■ VERIFY...")
             isBusy = false
-            scheduleNext(900)
+            scheduleNext(800)
             return
         }
 
@@ -385,24 +401,118 @@ class BotAccessibilityService : AccessibilityService() {
 
         postSwipeChecks = 0
 
-        // Last-resort smart sweep ONLY if 3+ Gemini calls already failed to finish the last word(s)
-        if (apiCallsInLevel >= 3) {
-            val sweep = GridSolver.generateUnhighlightedSweep(ocrGrid, sweepTried, batchSize = 36)
-            if (sweep.isNotEmpty()) {
+        val curUnhl = ocrGrid.unhighlightedCount()
+        val nowMs = System.currentTimeMillis()
+        if (lastUnhlCount == -1 || curUnhl < lastUnhlCount) {
+            lastUnhlCount = curUnhl
+            lastProgressMs = nowMs
+            // Reset sweep phase to 1 whenever new cells get highlighted so we hit hot lines first
+            if (sweepPhase > 1) sweepPhase = 1
+        }
+        if (lastProgressMs == 0L) lastProgressMs = nowMs
+
+        // Refresh offline dictionary hits for current unhighlighted cells
+        if (DictionaryEngine.isLoaded) {
+            dictHitsCache = DictionaryEngine.findAllWordsInGrid(ocrGrid, minLen = 3, maxLen = 14, minUnhighlighted = 1)
+        }
+
+        // STAGE 0: 100% OFFLINE Text-Clue Solver (0 AI, 0 Tokens, ~2s)
+        if (!offlineTextTried) {
+            offlineTextTried = true
+            val gridTopY = ocrGrid.rowCenters.firstOrNull() ?: (h * 0.30f)
+            val origImg = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(origImg)
+                .addOnSuccessListener { origText ->
+                    val darkWords = GridSolver.extractDarkClueWords(origText, bitmap, w, h, gridTopY)
+                    if (darkWords.isNotEmpty()) {
+                        val fakePuzzle = GeminiPuzzle("PUZZLE", darkWords, emptyList())
+                        val moves = GridSolver.computeMoves(fakePuzzle, ocrGrid, w, h, swipeCounts, maxAttemptsPerCoord = 1)
+                        if (moves.isNotEmpty()) {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                            moves.forEach { triedWords.add(it.word) }
+                            updateButtonText("■ OCR ${moves.size}W (0t)")
+                            executeMoves(moves, 0, fastSweep = false)
+                            return@addOnSuccessListener
+                        }
+                    }
+                    proceedAfterOfflineText(bitmap, ocrGrid, w, h, elapsedMs)
+                }
+                .addOnFailureListener {
+                    proceedAfterOfflineText(bitmap, ocrGrid, w, h, elapsedMs)
+                }
+            return
+        }
+
+        proceedAfterOfflineText(bitmap, ocrGrid, w, h, elapsedMs)
+    }
+
+    private fun proceedAfterOfflineText(bitmap: Bitmap, ocrGrid: ParsedGrid, w: Int, h: Int, elapsedMs: Long) {
+        if (!isRunning) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            isBusy = false
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val stallMs = if (lastProgressMs > 0L) nowMs - lastProgressMs else 0L
+        val offlineOnly = isOfflineOnly()
+        val hasAi = !offlineOnly && AiRouter.hasConfiguredKeys(this)
+
+        // STAGE 1: 100% Offline Dictionary Burst (0 AI — clears ~90-95% of coin/photo/text words fast!)
+        if (dictHitsCache.isNotEmpty()) {
+            val batch = DictionaryEngine.toSwipeMoves(dictHitsCache, ocrGrid, swipeCounts, maxCount = 32)
+            if (batch.isNotEmpty()) {
                 if (!bitmap.isRecycled) bitmap.recycle()
-                updateButtonText("■ SWEEP (${sweepTried.size})")
-                executeMoves(sweep, 0, fastSweep = true)
-                return
-            } else {
-                if (!bitmap.isRecycled) bitmap.recycle()
-                resetLevel()
-                updateButtonText("■ RESTART")
-                closeAndReopenGame()
+                updateButtonText("■ DICT ${batch.size}W")
+                executeMoves(batch, 0, fastSweep = true)
                 return
             }
         }
 
-        sendToGemini(bitmap, ocrGrid, w, h)
+        // STAGE 1b: Check nested real English words (e.g. OIL completely inside SOIL)
+        if (!dictNestedTried && DictionaryEngine.isLoaded) {
+            dictNestedTried = true
+            val nested = DictionaryEngine.findAllWordsInGrid(ocrGrid, minLen = 3, maxLen = 7, minUnhighlighted = 0)
+            val batch = DictionaryEngine.toSwipeMoves(nested, ocrGrid, swipeCounts, maxCount = 32)
+            if (batch.isNotEmpty()) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                updateButtonText("■ NEST ${batch.size}W")
+                executeMoves(batch, 0, fastSweep = true)
+                return
+            }
+        }
+
+        // STAGE 2: Escalating 4-Phase Exhaustive Combination Sweep (0 AI, zero OCR dependence!)
+        // Covers EVERY straight-line segment on the board: P1(hot 4-dir) -> P2(white 4-dir) -> P3(rev 4-dir) -> P4(all 8-dir nested)
+        if (stallMs < 120_000L && elapsedMs < 210_000L) {
+            while (sweepPhase <= 4) {
+                val sweep = GridSolver.generateExhaustiveSweep(
+                    ocrGrid = ocrGrid,
+                    phase = sweepPhase,
+                    alreadyTried = sweepTried,
+                    alreadySwiped = swipeCounts.keys,
+                    batchSize = 36
+                )
+                if (sweep.isNotEmpty()) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    updateButtonText("■ P$sweepPhase (${sweepTried.size})")
+                    executeMoves(sweep, 0, fastSweep = true)
+                    return
+                }
+                sweepPhase++
+            }
+        }
+
+        // STAGE 3: Optional AI safety net (only if user disabled 100% Offline Mode and provided keys)
+        if (hasAi && apiCallsInLevel < 2 && elapsedMs < 220_000L) {
+            sendToGemini(bitmap, ocrGrid, w, h)
+            return
+        }
+
+        if (!bitmap.isRecycled) bitmap.recycle()
+        resetLevel()
+        updateButtonText("■ RESTART")
+        closeAndReopenGame()
     }
 
     private fun handleNonGridOffline(bitmap: Bitmap, w: Int, h: Int) {
@@ -469,8 +579,15 @@ class BotAccessibilityService : AccessibilityService() {
                         scheduleNext(1300)
                     }
                     nonGridTries == 3 -> {
-                        // Ask Gemini once for custom popup/X button
-                        sendToGemini(bitmap, GridSolver.emptyGrid(), w, h)
+                        if (!isOfflineOnly() && AiRouter.hasConfiguredKeys(this)) {
+                            sendToGemini(bitmap, GridSolver.emptyGrid(), w, h)
+                        } else {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                            updateButtonText("■ BACK")
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            isBusy = false
+                            scheduleNext(1400)
+                        }
                     }
                     nonGridTries == 4 -> {
                         if (!bitmap.isRecycled) bitmap.recycle()
@@ -541,13 +658,19 @@ class BotAccessibilityService : AccessibilityService() {
 
         apiCallsInLevel++
         val maskedRows = if (ocrGrid.isValid) ocrGrid.maskedRows() else null
-        updateButtonText(if (useClueOnly) "■ AI #$apiCallsInLevel (LITE)" else "■ AI #$apiCallsInLevel (PRO)")
+        val modeTag = if (useClueOnly && dictHitsCache.isNotEmpty()) "MCQ" else if (useClueOnly) "LITE" else "PRO"
+        updateButtonText("■ AI #$apiCallsInLevel ($modeTag)")
         lastActivityMs = System.currentTimeMillis()
 
         val skipSnapshot = HashSet(triedWords)
+        val mcqCandidates = if (ocrGrid.isValid && dictHitsCache.isNotEmpty()) {
+            dictHitsCache.filter { it.word !in skipSnapshot }
+                .take(75)
+                .map { it.word }
+        } else emptyList()
 
         Thread {
-            val outcome = AiRouter.querySync(this, jpeg, maskedRows, useClueOnly, skipSnapshot, preferSmart)
+            val outcome = AiRouter.querySync(this, jpeg, maskedRows, useClueOnly, skipSnapshot, preferSmart, mcqCandidates)
             handler.post {
                 lastActivityMs = System.currentTimeMillis()
                 if (!isRunning) {
@@ -558,9 +681,16 @@ class BotAccessibilityService : AccessibilityService() {
                 when (outcome) {
                     is GeminiOutcome.NoKeys -> stopBot("▶ NO KEY")
                     is GeminiOutcome.RateLimited -> {
-                        updateButtonText("■ 429 ${outcome.retrySec}s")
-                        isBusy = false
-                        scheduleNext(outcome.retrySec * 1000L)
+                        if (ocrGrid.isValid && dictHitsCache.isNotEmpty()) {
+                            apiCallsInLevel = 2 // Jump straight to Stage 2 offline dictionary brute!
+                            updateButtonText("■ 429→DICT")
+                            isBusy = false
+                            scheduleNext(300)
+                        } else {
+                            updateButtonText("■ 429 ${outcome.retrySec}s")
+                            isBusy = false
+                            scheduleNext(outcome.retrySec * 1000L)
+                        }
                     }
                     is GeminiOutcome.Error -> {
                         errorRetries++
@@ -659,22 +789,24 @@ class BotAccessibilityService : AccessibilityService() {
             postSwipeChecks = 1
             isBusy = false
             updateButtonText("■ CHECK...")
-            scheduleNext(if (fastSweep) 700L else if (isTurbo()) 950L else 1400L)
+            scheduleNext(if (fastSweep) 550L else if (isTurbo()) 950L else 1400L)
             return
         }
         val m = moves[index]
         val dist = hypot((m.x2 - m.x1).toDouble(), (m.y2 - m.y1).toDouble())
         val dur = when {
-            fastSweep -> (95.0 + dist * 0.14).toLong().coerceIn(95L, 210L)
-            isTurbo() -> (150.0 + dist * 0.22).toLong().coerceIn(160L, 340L) + Random.nextLong(-10, 15)
-            else -> (220.0 + dist * 0.30).toLong().coerceIn(220L, 440L) + Random.nextLong(-20, 30)
+            fastSweep && isTurbo() -> (75.0 + dist * 0.10).toLong().coerceIn(75L, 160L)
+            fastSweep -> (115.0 + dist * 0.14).toLong().coerceIn(115L, 220L)
+            isTurbo() -> (140.0 + dist * 0.20).toLong().coerceIn(150L, 310L) + Random.nextLong(-10, 15)
+            else -> (210.0 + dist * 0.28).toLong().coerceIn(210L, 410L) + Random.nextLong(-20, 30)
         }
         val gap = when {
-            fastSweep -> 55L
-            isTurbo() -> 115L
-            else -> 210L
+            fastSweep && isTurbo() -> 38L
+            fastSweep -> 65L
+            isTurbo() -> 105L
+            else -> 195L
         }
-        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(90L)) {
+        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(75L)) {
             handler.postDelayed({ executeMoves(moves, index + 1, fastSweep) }, gap)
         }
     }

@@ -76,8 +76,8 @@ object GridSolver {
     private val OVERLAY_POPUP_BUTTONS = setOf(
         "CLAIM", "COLLECT", "NO THANKS", "NOT NOW", "MAYBE LATER",
         "LATER", "SKIP", "CLOSE", "GOT IT", "ACCEPT", "OK",
-        "CONTINUE", "OPEN", "GET", "FREE", "YES", "KEEP", "TAP TO CONTINUE",
-        "CLAIM REWARD", "COLLECT REWARD", "CLAIM NOW", "COLLECT NOW", "NO"
+        "CONTINUE", "YES", "KEEP", "TAP TO CONTINUE",
+        "CLAIM REWARD", "COLLECT REWARD", "CLAIM NOW", "COLLECT NOW"
     )
 
     private val NON_GRID_BUTTONS = OVERLAY_POPUP_BUTTONS + setOf(
@@ -109,7 +109,7 @@ object GridSolver {
         if (visionText == null) return null
         val allowed = if (overlayOnly) OVERLAY_POPUP_BUTTONS else NON_GRID_BUTTONS
         val minY = if (overlayOnly) screenH * 0.35f else screenH * 0.12f
-        val maxY = if (overlayOnly) screenH * 0.90f else screenH * 0.95f
+        val maxY = if (overlayOnly) screenH * 0.78f else screenH * 0.80f
 
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
@@ -130,6 +130,75 @@ object GridSolver {
     /**
      * Checks if the top clue panel still has colorful/gold pixels (icons or coin mystery words).
      */
+
+    /**
+     * Extracts dark (unsolved) text words from the top clue panel directly via ML Kit OCR.
+     * Skips faded/greyed/already-found words by checking minimum pixel luminance in each word's box.
+     */
+    fun extractDarkClueWords(visionText: Text?, originalBitmap: Bitmap, screenW: Int, screenH: Int, gridTopY: Float): List<String> {
+        if (visionText == null) return emptyList()
+        val minY = screenH * 0.145f
+        val maxY = (gridTopY - screenH * 0.015f).coerceAtMost(screenH * 0.34f)
+        if (maxY <= minY + 12f) return emptyList()
+
+        val ignore = setOf(
+            "LEVEL", "STAGE", "CHAPTER", "HINT", "HINTS", "COINS", "COIN",
+            "SHOP", "STORE", "PLAY", "PAUSE", "MENU", "FREE", "BONUS",
+            "THEME", "DAILY", "QUEST", "REWARD", "WORDS", "WORD"
+        )
+        val out = linkedSetOf<String>()
+
+        for (block in visionText.textBlocks) {
+            for (line in block.lines) {
+                for (el in line.elements) {
+                    val box = el.boundingBox ?: continue
+                    val cy = box.centerY().toFloat()
+                    if (cy !in minY..maxY) continue
+                    if (box.left < screenW * 0.04f || box.right > screenW * 0.96f) continue
+                    val word = el.text.uppercase().replace(Regex("[^A-Z]"), "")
+                    if (word.length !in 3..14) continue
+                    if (word in ignore) continue
+                    if (isBoxDarkText(originalBitmap, box.left, box.top, box.right, box.bottom)) {
+                        out.add(word)
+                        // Gold coin icon glued before word (e.g. 🪙BOTTLE -> OBOTTLE/CBOTTLE)
+                        if (word.length >= 4 && word[0] in "OCQGDU") {
+                            out.add(word.substring(1))
+                        }
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun isBoxDarkText(bmp: Bitmap, left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        val x0 = left.coerceIn(0, bmp.width - 1)
+        val y0 = top.coerceIn(0, bmp.height - 1)
+        val x1 = right.coerceIn(x0 + 1, bmp.width)
+        val y1 = bottom.coerceIn(y0 + 1, bmp.height)
+        val stepX = ((x1 - x0) / 10).coerceAtLeast(1)
+        val stepY = ((y1 - y0) / 8).coerceAtLeast(1)
+        var darkPixels = 0
+        var total = 0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (77 * r + 150 * g + 29 * b) shr 8
+                total++
+                // Unsolved text in Word Search Explorer is dark ink (< 105 lum); solved is faded grey (> 130)
+                if (lum < 105) darkPixels++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && darkPixels >= 2
+    }
+
     fun hasColorfulClues(bitmap: Bitmap, screenW: Int, screenH: Int): Boolean {
         val left = (screenW * 0.12f).toInt().coerceIn(0, bitmap.width - 1)
         val right = (screenW * 0.88f).toInt().coerceIn(left + 1, bitmap.width)
@@ -236,7 +305,7 @@ object GridSolver {
 
     fun extractParsedGrid(visionText: Text?, originalBitmap: Bitmap, screenW: Int, screenH: Int): ParsedGrid {
         if (visionText == null) return emptyGrid()
-        val gridTop = screenH * 0.24f
+        val gridTop = screenH * 0.275f
         val gridBottom = screenH * 0.88f
         val rawCells = mutableListOf<RawCell>()
 
@@ -378,9 +447,10 @@ object GridSolver {
         val addedThisBatch = hashSetOf<String>()
 
         for (entry in puzzle.words) {
-            val candidates = entry.split('|', ',', ' ')
+            val rawParts = entry.split('|', ',', ' ')
                 .map { it.uppercase().replace(Regex("[^A-Z]"), "") }
                 .filter { it.length >= 3 }
+            val candidates = (rawParts + rawParts.filter { it.length >= 4 && it[0] in "OCQGDU" }.map { it.substring(1) })
                 .distinct()
                 .sortedByDescending { it.length }
 
@@ -446,49 +516,97 @@ object GridSolver {
     /**
      * Generates a targeted sweep batch strictly touching unhighlighted cells (last-resort fallback when stuck).
      */
-    fun generateUnhighlightedSweep(
+    private val DIRS_4_FWD = arrayOf(
+        intArrayOf(0, 1),   // Right
+        intArrayOf(1, 0),   // Down
+        intArrayOf(1, 1),   // Down-Right
+        intArrayOf(1, -1)   // Down-Left
+    )
+
+    private val DIRS_4_REV = arrayOf(
+        intArrayOf(0, -1),  // Left
+        intArrayOf(-1, 0),  // Up
+        intArrayOf(-1, -1), // Up-Left
+        intArrayOf(-1, 1)   // Up-Right
+    )
+
+    /**
+     * 4-Phase Exhaustive Offline Combination Sweep:
+     * Phase 1: 4 forward dirs, clean >= max(2, len/2)  (hottest unsolved segments first)
+     * Phase 2: 4 forward dirs, clean >= 1              (overlapping words)
+     * Phase 3: 4 reverse dirs, clean >= 1              (exact direction-sensitive reverse words)
+     * Phase 4: All 8 dirs, clean >= 0                  (fully nested words like OIL inside SOIL)
+     */
+    fun generateExhaustiveSweep(
         ocrGrid: ParsedGrid,
+        phase: Int,
         alreadyTried: MutableSet<String>,
+        alreadySwiped: Set<String>,
         batchSize: Int = 36
     ): List<SwipeMove> {
         if (!ocrGrid.isValid) return emptyList()
         val rCount = ocrGrid.rows.size
         val cCount = ocrGrid.colCenters.size
-        val maxDim = maxOf(rCount, cCount)
-        val lengths = listOf(6, 5, 7, 4, 8, 9, 3).filter { it <= maxDim }
-        val out = mutableListOf<SwipeMove>()
+        val maxDim = maxOf(rCount, cCount).coerceAtMost(12)
+        val lengths = listOf(6, 5, 7, 4, 8, 9, 10, 3, 11, 12).filter { it <= maxDim }
+        val dirs = when (phase) {
+            1, 2 -> DIRS_4_FWD
+            3 -> DIRS_4_REV
+            else -> DIRS
+        }
+        val checkReverseInSwiped = (phase == 1 || phase == 2)
+
+        class Cand(val r: Int, val c: Int, val er: Int, val ec: Int, val len: Int, val clean: Int, val key: String)
+        val cands = ArrayList<Cand>(256)
 
         for (len in lengths) {
-            for (d in DIRS) {
+            val minClean = when (phase) {
+                1 -> maxOf(2, len / 2).coerceAtMost(len)
+                2, 3 -> 1
+                else -> 0
+            }
+            for (d in dirs) {
                 for (r in 0 until rCount) {
                     val er = r + d[0] * (len - 1)
                     if (er !in 0 until rCount) continue
                     for (c in 0 until cCount) {
                         val ec = c + d[1] * (len - 1)
                         if (ec !in 0 until cCount) continue
-                        val key = "SW_$r,$c->$er,$ec"
-                        if (key in alreadyTried) continue
+                        val coordKey = "$r,$c->$er,$ec"
+                        val revKey = "$er,$ec->$r,$c"
+                        val key = "SW_$coordKey"
+                        if (key in alreadyTried || coordKey in alreadySwiped) continue
+                        if (checkReverseInSwiped && revKey in alreadySwiped) continue
                         val clean = countUnhighlightedOnPath(ocrGrid.highlighted, r, c, er, ec)
-                        if (clean < maxOf(1, len / 2)) continue
-                        if (alreadyTried.add(key)) {
-                            out.add(
-                                SwipeMove(
-                                    word = "SW_$len",
-                                    x1 = ocrGrid.colCenters[c],
-                                    y1 = ocrGrid.rowCenters[r],
-                                    x2 = ocrGrid.colCenters[ec],
-                                    y2 = ocrGrid.rowCenters[er]
-                                )
-                            )
-                            if (out.size >= batchSize) return out
-                        }
+                        if (clean < minClean) continue
+                        cands.add(Cand(r, c, er, ec, len, clean, key))
                     }
                 }
             }
         }
+
+        if (cands.isEmpty()) return emptyList()
+
+        // Prioritize segments covering the most unsolved (white) cells first, then common word lengths
+        cands.sortWith(compareByDescending<Cand> { it.clean }.thenByDescending { it.len })
+
+        val out = ArrayList<SwipeMove>(minOf(batchSize, cands.size))
+        for (cd in cands) {
+            if (alreadyTried.add(cd.key)) {
+                out.add(
+                    SwipeMove(
+                        word = "SW${phase}_${cd.len}",
+                        x1 = ocrGrid.colCenters[cd.c],
+                        y1 = ocrGrid.rowCenters[cd.r],
+                        x2 = ocrGrid.colCenters[cd.ec],
+                        y2 = ocrGrid.rowCenters[cd.er]
+                    )
+                )
+                if (out.size >= batchSize) break
+            }
+        }
         return out
     }
-
     private fun findWord(
         word: String,
         grid: List<String>,

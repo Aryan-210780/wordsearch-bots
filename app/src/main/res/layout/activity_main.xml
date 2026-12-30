@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v11.0 OpenRouter + Gemini Pro"
+            android:text="v12.2 Full Offline (Combo Engine)"
             android:textColor="#2563EB"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -418,6 +418,16 @@
                 android:layout_height="wrap_content"
                 android:inputType="number"
                 android:text="5"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/cbOfflineOnly"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:checked="true"
+                android:text="100% Offline Mode (Zero API — Combo Sweep)"
+                android:textColor="#0F172A"
                 android:textSize="13sp" />
 
             <CheckBox
