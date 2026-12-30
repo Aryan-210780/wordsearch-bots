@@ -8,15 +8,19 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -36,6 +40,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private var isRunning = false
     private var isBusy = false
+    private var isRestarting = false
     private var solvedLevels = 0
     private var emptyRetries = 0
     private var errorRetries = 0
@@ -44,16 +49,19 @@ class BotAccessibilityService : AccessibilityService() {
     private var levelSettled = false
     private var nonGridTries = 0
     private var lastActivityMs = 0L
+
     private val swipeCounts = mutableMapOf<String, Int>()
+    private val triedWords = linkedSetOf<String>()
+    private val sweepTried = hashSetOf<String>()
 
     private val watchdog = object : Runnable {
         override fun run() {
             if (!isRunning) return
-            if (System.currentTimeMillis() - lastActivityMs > 45_000L) {
+            if (!isRestarting && System.currentTimeMillis() - lastActivityMs > 45_000L) {
                 isBusy = false
                 lastActivityMs = System.currentTimeMillis()
                 updateButtonText("■ RECOVER")
-                launchGame()
+                launchGame(clearTask = true)
                 scheduleNext(3000)
             }
             handler.postDelayed(this, 20_000L)
@@ -187,28 +195,32 @@ class BotAccessibilityService : AccessibilityService() {
         levelSettled = false
         nonGridTries = 0
         swipeCounts.clear()
+        triedWords.clear()
+        sweepTried.clear()
     }
 
     private fun startBot() {
-        if (GeminiClient.getKeys(this).isEmpty()) {
+        if (!AiRouter.hasConfiguredKeys(this)) {
             updateButtonText("▶ NO KEY")
             return
         }
         isRunning = true
         isBusy = false
+        isRestarting = false
         lastActivityMs = System.currentTimeMillis()
         resetLevel()
         setKeepScreenOn(true)
         updateButtonText("■ STOP ($solvedLevels)")
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, 20_000L)
-        launchGame()
+        launchGame(clearTask = false)
         scheduleNext(loadWaitMs())
     }
 
     private fun stopBot(label: String = "▶ START") {
         isRunning = false
         isBusy = false
+        isRestarting = false
         setKeepScreenOn(false)
         handler.removeCallbacksAndMessages(null)
         updateButtonText(label)
@@ -220,6 +232,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun isInTargetApp(): Boolean {
+        if (isRestarting) return true
         val activePkg = try {
             rootInActiveWindow?.packageName?.toString()
         } catch (_: Throwable) {
@@ -231,19 +244,19 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun runCycle() {
-        if (!isRunning || isBusy) return
+        if (!isRunning || isBusy || isRestarting) return
         isBusy = true
         lastActivityMs = System.currentTimeMillis()
 
         if (!isInTargetApp()) {
             updateButtonText("■ BACK")
-            launchGame()
+            launchGame(clearTask = false)
             isBusy = false
-            scheduleNext(2200)
+            scheduleNext(2000)
             return
         }
 
-        updateButtonText("■ CAP...")
+        updateButtonText(if (postSwipeChecks > 0) "■ VERIFY..." else "■ SCAN...")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             takeScreenshot(
@@ -268,7 +281,7 @@ class BotAccessibilityService : AccessibilityService() {
                     override fun onFailure(errorCode: Int) {
                         isBusy = false
                         updateButtonText("■ RETRY")
-                        scheduleNext(1200)
+                        scheduleNext(1000)
                     }
                 }
             )
@@ -277,7 +290,7 @@ class BotAccessibilityService : AccessibilityService() {
             if (bmp == null || !isRunning) {
                 isBusy = false
                 updateButtonText(if (ScreenCaptureService.isReady) "■ WAIT..." else "■ NO CAP")
-                scheduleNext(900)
+                scheduleNext(800)
                 return
             }
             handleScreenshot(bmp)
@@ -286,10 +299,8 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun handleScreenshot(bitmap: Bitmap) {
         val (w, h) = screenSize()
-        updateButtonText(if (postSwipeChecks > 0) "■ VERIFY..." else "■ SCAN...")
         lastActivityMs = System.currentTimeMillis()
 
-        // Step 1: Fast local ML Kit OCR on cleaned B&W grid (~150ms) for exact letters & pixel centers
         val cleaned = try {
             GridSolver.cleanBitmapForOcr(bitmap)
         } catch (_: Throwable) {
@@ -298,44 +309,100 @@ class BotAccessibilityService : AccessibilityService() {
         val cleanedImg = InputImage.fromBitmap(cleaned, 0)
         recognizer.process(cleanedImg)
             .addOnSuccessListener { visionText ->
-                val ocrGrid = GridSolver.extractParsedGrid(visionText, w, h)
+                val ocrGrid = GridSolver.extractParsedGrid(visionText, bitmap, w, h)
                 if (cleaned !== bitmap && !cleaned.isRecycled) cleaned.recycle()
 
                 if (!ocrGrid.isValid) {
-                    // Grid not visible: scan ORIGINAL bitmap so white text on colored buttons (PLAY/NEXT/GREAT) is readable!
                     handleNonGridOffline(bitmap, w, h)
                     return@addOnSuccessListener
                 }
 
                 nonGridTries = 0
 
-                // Level just opened: wait 650ms once so fade-in animation finishes before 1-shot Gemini capture
-                if (!levelSettled && apiCallsInLevel == 0) {
-                    levelSettled = true
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    updateButtonText("■ READY...")
-                    isBusy = false
-                    scheduleNext(650)
-                    return@addOnSuccessListener
+                // Quick overlay popup check on ORIGINAL bitmap if stuck/after swipe or at start
+                if (!levelSettled || postSwipeChecks == 2) {
+                    val origImg = InputImage.fromBitmap(bitmap, 0)
+                    recognizer.process(origImg)
+                        .addOnSuccessListener { origText ->
+                            val popupBtn = GridSolver.findActionButton(origText, h, overlayOnly = true)
+                            if (popupBtn != null) {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                                updateButtonText("■ POPUP")
+                                tap(popupBtn.x, popupBtn.y) {
+                                    isBusy = false
+                                    scheduleNext(1200)
+                                }
+                                return@addOnSuccessListener
+                            }
+                            continueWithGrid(bitmap, ocrGrid, w, h)
+                        }
+                        .addOnFailureListener {
+                            continueWithGrid(bitmap, ocrGrid, w, h)
+                        }
+                } else {
+                    continueWithGrid(bitmap, ocrGrid, w, h)
                 }
-
-                // After swiping a full batch, wait 1 extra beat so game finishes highlighting / celebration
-                if (postSwipeChecks == 1) {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    postSwipeChecks = 2
-                    updateButtonText("■ VERIFY...")
-                    isBusy = false
-                    scheduleNext(950)
-                    return@addOnSuccessListener
-                }
-
-                postSwipeChecks = 0
-                sendToGemini(bitmap, ocrGrid, w, h)
             }
             .addOnFailureListener {
                 if (cleaned !== bitmap && !cleaned.isRecycled) cleaned.recycle()
-                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+                sendToGemini(bitmap, GridSolver.emptyGrid(), w, h)
             }
+    }
+
+    private fun continueWithGrid(bitmap: Bitmap, ocrGrid: ParsedGrid, w: Int, h: Int) {
+        if (!isRunning) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            isBusy = false
+            return
+        }
+
+        // Wait 600ms once when grid first appears so fade-in completes cleanly
+        if (!levelSettled && apiCallsInLevel == 0) {
+            levelSettled = true
+            if (!bitmap.isRecycled) bitmap.recycle()
+            updateButtonText("■ READY...")
+            isBusy = false
+            scheduleNext(600)
+            return
+        }
+
+        // After swiping, wait 1 extra beat so game finishes highlighting / celebration
+        if (postSwipeChecks == 1) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            postSwipeChecks = 2
+            updateButtonText("■ VERIFY...")
+            isBusy = false
+            scheduleNext(900)
+            return
+        }
+
+        // If EVERY cell is highlighted, level is definitely done!
+        if (ocrGrid.unhighlightedCount() == 0 && swipeCounts.isNotEmpty()) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            finishLevel()
+            return
+        }
+
+        postSwipeChecks = 0
+
+        // Last-resort smart sweep ONLY if 3+ Gemini calls already failed to finish the last word(s)
+        if (apiCallsInLevel >= 3) {
+            val sweep = GridSolver.generateUnhighlightedSweep(ocrGrid, sweepTried, batchSize = 36)
+            if (sweep.isNotEmpty()) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                updateButtonText("■ SWEEP (${sweepTried.size})")
+                executeMoves(sweep, 0, fastSweep = true)
+                return
+            } else {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                resetLevel()
+                updateButtonText("■ RESTART")
+                closeAndReopenGame()
+                return
+            }
+        }
+
+        sendToGemini(bitmap, ocrGrid, w, h)
     }
 
     private fun handleNonGridOffline(bitmap: Bitmap, w: Int, h: Int) {
@@ -348,24 +415,26 @@ class BotAccessibilityService : AccessibilityService() {
                     return@addOnSuccessListener
                 }
 
+                // 1. Check for CLAIM / COLLECT / NO THANKS / OK popups FIRST (even after a swipe!)
+                val btn = GridSolver.findActionButton(origText, h, overlayOnly = false)
+                if (btn != null && btn.isDismissOnly) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    updateButtonText("■ TAP")
+                    tap(btn.x, btn.y) {
+                        isBusy = false
+                        scheduleNext(1300)
+                    }
+                    return@addOnSuccessListener
+                }
+
+                // 2. Check for level complete banner
                 if (GridSolver.isLevelComplete(origText, h) && swipeCounts.isNotEmpty()) {
                     if (!bitmap.isRecycled) bitmap.recycle()
                     finishLevel()
                     return@addOnSuccessListener
                 }
 
-                val btn = GridSolver.findActionButton(origText, h)
-                if (btn != null && postSwipeChecks == 0) {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    updateButtonText("■ TAP")
-                    tap(btn.x, btn.y) {
-                        isBusy = false
-                        scheduleNext(1500)
-                    }
-                    return@addOnSuccessListener
-                }
-
-                // After swiping a full batch, if grid disappeared, level is complete!
+                // 3. After swiping, if grid disappeared, level is complete!
                 if (postSwipeChecks > 0 && swipeCounts.isNotEmpty()) {
                     if (!bitmap.isRecycled) bitmap.recycle()
                     postSwipeChecks++
@@ -374,26 +443,60 @@ class BotAccessibilityService : AccessibilityService() {
                     } else {
                         updateButtonText("■ DONE?")
                         isBusy = false
-                        scheduleNext(800)
+                        scheduleNext(750)
                     }
                     return@addOnSuccessListener
                 }
 
-                // Still loading splash screen / transition: wait before wasting a Gemini call
-                nonGridTries++
-                if (nonGridTries <= 2) {
+                // 4. Tap PLAY / NEXT / START when not just finished swiping
+                if (btn != null && postSwipeChecks == 0) {
                     if (!bitmap.isRecycled) bitmap.recycle()
-                    updateButtonText("■ LOAD...")
-                    isBusy = false
-                    scheduleNext(1400)
+                    updateButtonText("■ TAP")
+                    tap(btn.x, btn.y) {
+                        isBusy = false
+                        scheduleNext(1400)
+                    }
                     return@addOnSuccessListener
                 }
 
-                // After 2 waits, ask Gemini if a custom popup/X button is blocking
-                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+                // 5. Escalating recovery on unknown non-grid screen (splash/ad/popup)
+                nonGridTries++
+                when {
+                    nonGridTries <= 2 -> {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        updateButtonText("■ LOAD...")
+                        isBusy = false
+                        scheduleNext(1300)
+                    }
+                    nonGridTries == 3 -> {
+                        // Ask Gemini once for custom popup/X button
+                        sendToGemini(bitmap, GridSolver.emptyGrid(), w, h)
+                    }
+                    nonGridTries == 4 -> {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        updateButtonText("■ BACK")
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        isBusy = false
+                        scheduleNext(1100)
+                    }
+                    nonGridTries == 5 -> {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        updateButtonText("■ CLOSE X")
+                        tap(w * 0.92f, h * 0.06f) {
+                            isBusy = false
+                            scheduleNext(1100)
+                        }
+                    }
+                    else -> {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        resetLevel()
+                        updateButtonText("■ RESTART")
+                        closeAndReopenGame()
+                    }
+                }
             }
             .addOnFailureListener {
-                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+                sendToGemini(bitmap, GridSolver.emptyGrid(), w, h)
             }
     }
 
@@ -404,9 +507,9 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Token Saver: if OCR grid is clean (<=1 '?') on the 1st call, send ONLY the top clue strip (<=768px = 1 vision tile!)
         val unknownCount = if (ocrGrid.isValid) ocrGrid.rows.sumOf { r -> r.count { it == '?' } } else 999
         val useClueOnly = ocrGrid.isValid && unknownCount <= 1 && apiCallsInLevel == 0
+        val preferSmart = apiCallsInLevel >= 1 // Escalate to flash on retries (e.g. missed coin word)
 
         val topFrac = if (ocrGrid.isValid) 0.11f else 0f
         val botFrac = when {
@@ -431,17 +534,20 @@ class BotAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             if (!bitmap.isRecycled) bitmap.recycle()
             isBusy = false
-            scheduleNext(1500)
+            scheduleNext(1400)
             return
         }
         if (!bitmap.isRecycled) bitmap.recycle()
 
         apiCallsInLevel++
-        updateButtonText(if (useClueOnly) "■ AI #$apiCallsInLevel (LITE)" else "■ AI #$apiCallsInLevel...")
+        val maskedRows = if (ocrGrid.isValid) ocrGrid.maskedRows() else null
+        updateButtonText(if (useClueOnly) "■ AI #$apiCallsInLevel (LITE)" else "■ AI #$apiCallsInLevel (PRO)")
         lastActivityMs = System.currentTimeMillis()
 
+        val skipSnapshot = HashSet(triedWords)
+
         Thread {
-            val outcome = GeminiClient.querySync(this, jpeg, if (ocrGrid.isValid) ocrGrid.rows else null, useClueOnly)
+            val outcome = AiRouter.querySync(this, jpeg, maskedRows, useClueOnly, skipSnapshot, preferSmart)
             handler.post {
                 lastActivityMs = System.currentTimeMillis()
                 if (!isRunning) {
@@ -460,7 +566,7 @@ class BotAccessibilityService : AccessibilityService() {
                         errorRetries++
                         updateButtonText("■ ERR ($errorRetries)")
                         isBusy = false
-                        scheduleNext(if (errorRetries <= 3) 2200L else 5500L)
+                        scheduleNext(if (errorRetries <= 3) 2000L else 5000L)
                     }
                     is GeminiOutcome.Success -> {
                         errorRetries = 0
@@ -475,17 +581,17 @@ class BotAccessibilityService : AccessibilityService() {
                                     updateButtonText("■ TAP")
                                     tap(tapX, tapY) {
                                         isBusy = false
-                                        scheduleNext(1600)
+                                        scheduleNext(1500)
                                     }
                                 } else {
                                     isBusy = false
-                                    scheduleNext(1400)
+                                    scheduleNext(1300)
                                 }
                             }
                             "WAIT" -> {
                                 updateButtonText("■ WAIT...")
                                 isBusy = false
-                                scheduleNext(1800)
+                                scheduleNext(1600)
                             }
                             else -> dispatchPuzzleMoves(puzzle, ocrGrid, w, h)
                         }
@@ -497,14 +603,13 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun finishLevel() {
         solvedLevels++
-        val calls = apiCallsInLevel
         resetLevel()
         updateButtonText("■ DONE ($solvedLevels)")
         if (autoRestart()) {
-            handler.postDelayed({ closeAndReopenGame() }, 700)
+            handler.postDelayed({ closeAndReopenGame() }, 600)
         } else {
             isBusy = false
-            scheduleNext(1500)
+            scheduleNext(1400)
         }
     }
 
@@ -513,12 +618,13 @@ class BotAccessibilityService : AccessibilityService() {
             isBusy = false
             return
         }
-        val moves = GridSolver.computeMoves(puzzle, ocrGrid, w, h, swipeCounts, maxAttemptsPerCoord = 2)
+        val moves = GridSolver.computeMoves(puzzle, ocrGrid, w, h, swipeCounts, maxAttemptsPerCoord = 1)
         if (moves.isNotEmpty()) {
             emptyRetries = 0
+            moves.forEach { triedWords.add(it.word) }
             val tokTag = if (puzzle.tokens > 0) " • ${puzzle.tokens}t" else ""
             updateButtonText("■ ${moves.size}W$tokTag")
-            executeMoves(moves, 0)
+            executeMoves(moves, 0, fastSweep = false)
             return
         }
 
@@ -527,20 +633,23 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Do NOT clear swipeCounts blindly — only retry if unhighlighted cells remain
         emptyRetries++
-        if (emptyRetries == 1 && swipeCounts.isNotEmpty()) {
-            swipeCounts.clear()
-            updateButtonText("■ RE-SWIPE")
-            isBusy = false
-            scheduleNext(900)
-        } else {
+        if (emptyRetries <= 2) {
             updateButtonText("■ RE-SCAN")
             isBusy = false
-            scheduleNext(2000)
+            scheduleNext(1500)
+        } else {
+            // Allow 1 extra retry on unhighlighted coords only
+            swipeCounts.clear()
+            emptyRetries = 0
+            updateButtonText("■ RETRY...")
+            isBusy = false
+            scheduleNext(1000)
         }
     }
 
-    private fun executeMoves(moves: List<SwipeMove>, index: Int) {
+    private fun executeMoves(moves: List<SwipeMove>, index: Int, fastSweep: Boolean) {
         if (!isRunning) {
             isBusy = false
             return
@@ -550,57 +659,171 @@ class BotAccessibilityService : AccessibilityService() {
             postSwipeChecks = 1
             isBusy = false
             updateButtonText("■ CHECK...")
-            scheduleNext(if (isTurbo()) 1000L else 1500L)
+            scheduleNext(if (fastSweep) 700L else if (isTurbo()) 950L else 1400L)
             return
         }
         val m = moves[index]
         val dist = hypot((m.x2 - m.x1).toDouble(), (m.y2 - m.y1).toDouble())
-        val dur = if (isTurbo()) {
-            (150.0 + dist * 0.22).toLong().coerceIn(160L, 340L) + Random.nextLong(-10, 15)
-        } else {
-            (220.0 + dist * 0.30).toLong().coerceIn(220L, 440L) + Random.nextLong(-20, 30)
+        val dur = when {
+            fastSweep -> (95.0 + dist * 0.14).toLong().coerceIn(95L, 210L)
+            isTurbo() -> (150.0 + dist * 0.22).toLong().coerceIn(160L, 340L) + Random.nextLong(-10, 15)
+            else -> (220.0 + dist * 0.30).toLong().coerceIn(220L, 440L) + Random.nextLong(-20, 30)
         }
-        val gap = if (isTurbo()) 120L else 220L
-        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(140L)) {
-            handler.postDelayed({ executeMoves(moves, index + 1) }, gap)
+        val gap = when {
+            fastSweep -> 55L
+            isTurbo() -> 115L
+            else -> 210L
+        }
+        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(90L)) {
+            handler.postDelayed({ executeMoves(moves, index + 1, fastSweep) }, gap)
         }
     }
 
+    /**
+     * 100% guaranteed app kill on Android 10+:
+     * Opens App Info -> clicks "Force stop" -> clicks "OK" -> relaunches fresh.
+     * Falls back to Recents swipe if Settings node isn't found.
+     */
     private fun closeAndReopenGame() {
         if (!isRunning) {
             isBusy = false
             return
         }
+        isRestarting = true
         lastActivityMs = System.currentTimeMillis()
+        updateButtonText("■ KILLING...")
+
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${targetPkg()}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            fallbackRecentsRestart()
+            return
+        }
+
+        handler.postDelayed({ clickForceStopStep(attempt = 1) }, 850)
+    }
+
+    private fun clickForceStopStep(attempt: Int) {
+        if (!isRunning) { finishRestart(relaunch = false); return }
+        val root = rootInActiveWindow
+        val labels = listOf("Force stop", "FORCE STOP", "ज़बरदस्ती रोकें", "Stop app")
+        val node = findClickableByLabels(root, labels)
+
+        if (node != null) {
+            if (!node.isEnabled) {
+                // Already force-stopped!
+                handler.postDelayed({ finishRestart(relaunch = true) }, 350)
+                return
+            }
+            clickNode(node)
+            handler.postDelayed({ clickConfirmOkStep(attempt = 1) }, 550)
+            return
+        }
+
+        if (attempt < 3) {
+            handler.postDelayed({ clickForceStopStep(attempt + 1) }, 600)
+        } else {
+            fallbackRecentsRestart()
+        }
+    }
+
+    private fun clickConfirmOkStep(attempt: Int) {
+        if (!isRunning) { finishRestart(relaunch = false); return }
+        val root = rootInActiveWindow
+        val labels = listOf("OK", "Ok", "Force stop", "FORCE STOP", "ठीक है", "Yes")
+        val node = findClickableByLabels(root, labels)
+
+        if (node != null && node.isEnabled) {
+            clickNode(node)
+            handler.postDelayed({ finishRestart(relaunch = true) }, 450)
+            return
+        }
+
+        if (attempt < 3) {
+            handler.postDelayed({ clickConfirmOkStep(attempt + 1) }, 450)
+        } else {
+            finishRestart(relaunch = true)
+        }
+    }
+
+    private fun findClickableByLabels(root: AccessibilityNodeInfo?, labels: List<String>): AccessibilityNodeInfo? {
+        if (root == null) return null
+        for (lbl in labels) {
+            val list = try { root.findAccessibilityNodeInfosByText(lbl) } catch (_: Throwable) { null }
+            if (list != null) {
+                for (n in list) {
+                    val text = n.text?.toString()?.trim().orEmpty()
+                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                    if (text.equals(lbl, ignoreCase = true) || desc.equals(lbl, ignoreCase = true)) {
+                        var cur: AccessibilityNodeInfo? = n
+                        var depth = 0
+                        while (cur != null && depth < 4) {
+                            if (cur.isClickable) return cur
+                            cur = cur.parent
+                            depth++
+                        }
+                        return n
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun clickNode(node: AccessibilityNodeInfo) {
+        val ok = try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
+        if (!ok) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (!r.isEmpty) {
+                tap(r.exactCenterX(), r.exactCenterY()) {}
+            }
+        }
+    }
+
+    private fun fallbackRecentsRestart() {
         val (w, h) = screenSize()
         performGlobalAction(GLOBAL_ACTION_RECENTS)
         handler.postDelayed({
-            if (!isRunning) { isBusy = false; return@postDelayed }
-            swipe(w * 0.5f, h * 0.65f, w * 0.5f, h * 0.12f, 200) {
+            if (!isRunning) { finishRestart(relaunch = false); return@postDelayed }
+            swipe(w * 0.5f, h * 0.70f, w * 0.5f, h * 0.08f, 220) {
                 handler.postDelayed({
-                    if (!isRunning) { isBusy = false; return@postDelayed }
+                    if (!isRunning) { finishRestart(relaunch = false); return@postDelayed }
                     performGlobalAction(GLOBAL_ACTION_HOME)
-                    handler.postDelayed({
-                        if (!isRunning) { isBusy = false; return@postDelayed }
-                        launchGame()
-                        isBusy = false
-                        updateButtonText("■ STOP ($solvedLevels)")
-                        scheduleNext(loadWaitMs())
-                    }, 700)
+                    handler.postDelayed({ finishRestart(relaunch = true) }, 650)
                 }, 550)
             }
-        }, 600)
+        }, 750)
     }
 
-    private fun launchGame() {
+    private fun finishRestart(relaunch: Boolean) {
+        isRestarting = false
+        isBusy = false
+        lastActivityMs = System.currentTimeMillis()
+        if (!relaunch || !isRunning) return
+        launchGame(clearTask = true)
+        updateButtonText("■ STOP ($solvedLevels)")
+        scheduleNext(loadWaitMs())
+    }
+
+    private fun launchGame(clearTask: Boolean) {
         val intent = packageManager.getLaunchIntentForPackage(targetPkg())?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (clearTask) {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            } else {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
         }
         if (intent != null) startActivity(intent)
     }
 
     private fun tap(x: Float, y: Float, onDone: () -> Unit) {
-        swipe(x, y, x + 1f, y + 1f, 70, onDone)
+        swipe(x, y, x + 1f, y + 1f, 65, onDone)
     }
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long, onDone: () -> Unit) {

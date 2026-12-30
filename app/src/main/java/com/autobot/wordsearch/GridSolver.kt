@@ -8,12 +8,50 @@ import kotlin.math.abs
 
 data class SwipeMove(val word: String, val x1: Float, val y1: Float, val x2: Float, val y2: Float)
 data class ParsedGrid(
-    val rows: List<String>,
+    val rows: List<String>,              // Always UPPERCASE A-Z or '?'
+    val highlighted: Array<BooleanArray>, // true = already colored/solved cell
     val rowCenters: List<Float>,
     val colCenters: List<Float>
 ) {
     val isValid: Boolean get() = rows.size >= 4 && rowCenters.size == rows.size && colCenters.size >= 4
+
+    /**
+     * Zero-extra-token mask for Gemini:
+     * UPPERCASE = unsolved (white) cell
+     * lowercase = already highlighted (solved) cell
+     */
+    fun maskedRows(): List<String> {
+        return rows.mapIndexed { r, row ->
+            val sb = StringBuilder(row.length)
+            for (c in row.indices) {
+                val ch = row[c]
+                sb.append(if (ch in 'A'..'Z' && highlighted[r][c]) ch.lowercaseChar() else ch)
+            }
+            sb.toString()
+        }
+    }
+
+    fun hasAnyHighlighted(): Boolean {
+        for (r in highlighted) for (v in r) if (v) return true
+        return false
+    }
+
+    fun unhighlightedCount(): Int {
+        var cnt = 0
+        for (r in highlighted) for (v in r) if (!v) cnt++
+        return cnt
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ParsedGrid) return false
+        return rows == other.rows && rowCenters == other.rowCenters && colCenters == other.colCenters
+    }
+
+    override fun hashCode(): Int = rows.hashCode() * 31 + rowCenters.hashCode()
 }
+
+data class ActionHit(val label: String, val x: Float, val y: Float, val isDismissOnly: Boolean)
 
 object GridSolver {
 
@@ -31,14 +69,24 @@ object GridSolver {
     private val COMPLETE_KEYWORDS = listOf(
         "LEVEL COMPLETE", "LEVEL CLEARED", "NEXT LEVEL", "GREAT",
         "AWESOME", "AMAZING", "EXCELLENT", "WELL DONE", "PERFECT",
-        "CONGRATULATIONS", "SUPERB", "FANTASTIC", "BRILLIANT", "MAGNIFICENT"
+        "CONGRATULATIONS", "SUPERB", "FANTASTIC", "BRILLIANT", "MAGNIFICENT",
+        "WONDERFUL", "SPLENDID", "OUTSTANDING"
     )
 
-    private val ACTION_BUTTONS = setOf(
-        "NEXT", "CONTINUE", "PLAY", "COLLECT", "CLAIM", "OK",
-        "NO THANKS", "NOT NOW", "LATER", "SKIP", "CLOSE",
-        "GOT IT", "ACCEPT", "TAP TO CONTINUE", "DONE"
+    private val OVERLAY_POPUP_BUTTONS = setOf(
+        "CLAIM", "COLLECT", "NO THANKS", "NOT NOW", "MAYBE LATER",
+        "LATER", "SKIP", "CLOSE", "GOT IT", "ACCEPT", "OK",
+        "CONTINUE", "OPEN", "GET", "FREE", "YES", "KEEP", "TAP TO CONTINUE",
+        "CLAIM REWARD", "COLLECT REWARD", "CLAIM NOW", "COLLECT NOW", "NO"
     )
+
+    private val NON_GRID_BUTTONS = OVERLAY_POPUP_BUTTONS + setOf(
+        "NEXT", "PLAY", "START", "DONE", "RETRY", "PLAY ON", "CONTINUE GAME"
+    )
+
+    private val SIMILAR_GROUPS = listOf("OQCG0D", "IL1JT", "MNHW", "EFB", "PRB8", "UVY", "S5Z2", "KX", "A4")
+
+    fun emptyGrid(): ParsedGrid = ParsedGrid(emptyList(), emptyArray(), emptyList(), emptyList())
 
     fun isLevelComplete(visionText: Text?, screenH: Int): Boolean {
         if (visionText == null) return false
@@ -46,29 +94,70 @@ object GridSolver {
             for (line in block.lines) {
                 val box = line.boundingBox ?: continue
                 if (box.centerY() < screenH * 0.10f) continue
-                val txt = line.text.uppercase().trim().replace(Regex("[^A-Z ]"), "")
+                val txt = line.text.uppercase().trim().replace(Regex("[^A-Z ]"), "").replace(Regex("\\s+"), " ")
                 if (COMPLETE_KEYWORDS.any { txt.contains(it) }) return true
             }
         }
         return false
     }
 
-    fun findActionButton(visionText: Text?, screenH: Int): PointF? {
+    /**
+     * Finds a clickable popup/action button. When overlayOnly=true, only matches
+     * popup dismiss/claim buttons in the middle/lower zone so it won't tap game words.
+     */
+    fun findActionButton(visionText: Text?, screenH: Int, overlayOnly: Boolean = false): ActionHit? {
         if (visionText == null) return null
+        val allowed = if (overlayOnly) OVERLAY_POPUP_BUTTONS else NON_GRID_BUTTONS
+        val minY = if (overlayOnly) screenH * 0.35f else screenH * 0.12f
+        val maxY = if (overlayOnly) screenH * 0.90f else screenH * 0.95f
+
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
                 val box = line.boundingBox ?: continue
-                if (box.centerY() < screenH * 0.12f) continue
-                val txt = line.text.uppercase().trim().replace(Regex("[^A-Z ]"), "")
-                if (ACTION_BUTTONS.any { txt == it || txt.startsWith("$it ") }) {
-                    return PointF(box.centerX().toFloat(), box.centerY().toFloat())
+                val cy = box.centerY().toFloat()
+                if (cy !in minY..maxY) continue
+                val txt = line.text.uppercase().trim().replace(Regex("[^A-Z ]"), "").replace(Regex("\\s+"), " ")
+                if (txt.length !in 2..18) continue
+                if (allowed.any { txt == it || txt.startsWith("$it ") }) {
+                    val isDismiss = txt !in setOf("NEXT", "PLAY", "START", "DONE", "PLAY ON")
+                    return ActionHit(txt, box.centerX().toFloat(), cy, isDismiss)
                 }
             }
         }
         return null
     }
 
-    private val SIMILAR_GROUPS = listOf("OQCG0D", "IL1JT", "MNHW", "EFB", "PRB8", "UVY", "S5Z2", "KX", "A4")
+    /**
+     * Checks if the top clue panel still has colorful/gold pixels (icons or coin mystery words).
+     */
+    fun hasColorfulClues(bitmap: Bitmap, screenW: Int, screenH: Int): Boolean {
+        val left = (screenW * 0.12f).toInt().coerceIn(0, bitmap.width - 1)
+        val right = (screenW * 0.88f).toInt().coerceIn(left + 1, bitmap.width)
+        val top = (screenH * 0.16f).toInt().coerceIn(0, bitmap.height - 1)
+        val bottom = (screenH * 0.28f).toInt().coerceIn(top + 1, bitmap.height)
+        val w = right - left
+        val h = bottom - top
+        if (w < 20 || h < 10) return false
+        val stepX = (w / 45).coerceAtLeast(2)
+        val stepY = (h / 18).coerceAtLeast(2)
+        var total = 0
+        var satCount = 0
+        var y = top
+        while (y < bottom) {
+            var x = left
+            while (x < right) {
+                val p = bitmap.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                total++
+                if (maxOf(r, g, b) - minOf(r, g, b) > 55) satCount++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && (satCount.toFloat() / total.toFloat()) > 0.015f
+    }
 
     /**
      * Converts dark black grid letters to pure black and washes out colored highlight bars to pure white.
@@ -79,8 +168,8 @@ object GridSolver {
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val topY = (h * 0.25f).toInt().coerceIn(0, h)
-        val botY = (h * 0.87f).toInt().coerceIn(topY, h)
+        val topY = (h * 0.22f).toInt().coerceIn(0, h)
+        val botY = (h * 0.90f).toInt().coerceIn(topY, h)
         val startIdx = topY * w
         val endIdx = botY * w
 
@@ -98,6 +187,39 @@ object GridSolver {
         return out
     }
 
+    private fun isCellHighlighted(bitmap: Bitmap, cx: Float, cy: Float, radius: Int): Boolean {
+        val r = radius.coerceIn(6, 28)
+        val x0 = cx.toInt()
+        val y0 = cy.toInt()
+        val bw = bitmap.width
+        val bh = bitmap.height
+        var colored = 0
+        var checked = 0
+
+        val offsets = arrayOf(
+            intArrayOf(-r, -r), intArrayOf(0, -r), intArrayOf(r, -r),
+            intArrayOf(-r, 0),                     intArrayOf(r, 0),
+            intArrayOf(-r, r),  intArrayOf(0, r),  intArrayOf(r, r)
+        )
+        for (o in offsets) {
+            val px = (x0 + o[0]).coerceIn(0, bw - 1)
+            val py = (y0 + o[1]).coerceIn(0, bh - 1)
+            val p = bitmap.getPixel(px, py)
+            val red = (p shr 16) and 0xFF
+            val grn = (p shr 8) and 0xFF
+            val blu = p and 0xFF
+            val maxC = maxOf(red, grn, blu)
+            val minC = minOf(red, grn, blu)
+            val sat = maxC - minC
+            val lum = (77 * red + 150 * grn + 29 * blu) shr 8
+            if (lum > 110) {
+                checked++
+                if (sat > 36 || lum < 222) colored++
+            }
+        }
+        return checked >= 3 && colored >= (checked * 0.55f)
+    }
+
     private fun normalizeChar(raw: Char): Char {
         return when (raw.uppercaseChar()) {
             '0' -> 'O'
@@ -112,10 +234,10 @@ object GridSolver {
 
     private data class RawCell(val ch: Char, val cx: Float, val cy: Float)
 
-    fun extractParsedGrid(visionText: Text?, screenW: Int, screenH: Int): ParsedGrid {
-        if (visionText == null) return ParsedGrid(emptyList(), emptyList(), emptyList())
-        val gridTop = screenH * 0.27f
-        val gridBottom = screenH * 0.85f
+    fun extractParsedGrid(visionText: Text?, originalBitmap: Bitmap, screenW: Int, screenH: Int): ParsedGrid {
+        if (visionText == null) return emptyGrid()
+        val gridTop = screenH * 0.24f
+        val gridBottom = screenH * 0.88f
         val rawCells = mutableListOf<RawCell>()
 
         for (block in visionText.textBlocks) {
@@ -147,22 +269,31 @@ object GridSolver {
             }
         }
 
-        if (rawCells.size < 16) return ParsedGrid(emptyList(), emptyList(), emptyList())
+        if (rawCells.size < 16) return emptyGrid()
         val rowCenters = keepLargestContiguous(clusterCenters(rawCells.map { it.cy }, screenH * 0.025f, 3), 1.85f)
-        if (rowCenters.size < 4) return ParsedGrid(emptyList(), emptyList(), emptyList())
+        if (rowCenters.size < 4) return emptyGrid()
 
-        val rTol = medianSpacing(rowCenters) * 0.48f
+        val rowSpacing = if (rowCenters.size >= 2) medianSpacing(rowCenters) else screenH * 0.06f
+        val rTol = rowSpacing * 0.48f
         val minY = rowCenters.first() - rTol
         val maxY = rowCenters.last() + rTol
         val filtered = rawCells.filter { it.cy in minY..maxY }
         val colCenters = keepLargestContiguous(clusterCenters(filtered.map { it.cx }, screenW * 0.035f, 2), 1.85f)
-        if (colCenters.size < 4) return ParsedGrid(emptyList(), emptyList(), emptyList())
+        if (colCenters.size < 4) return emptyGrid()
 
-        val cTol = medianSpacing(colCenters) * 0.48f
+        val colSpacing = if (colCenters.size >= 2) medianSpacing(colCenters) else screenW * 0.09f
+        val cTol = colSpacing * 0.48f
+        val sampleRadius = (minOf(rowSpacing, colSpacing) * 0.30f).toInt()
+
         val rCount = rowCenters.size
         val cCount = colCenters.size
         val chars = Array(rCount) { CharArray(cCount) { '?' } }
         val dists = Array(rCount) { FloatArray(cCount) { Float.MAX_VALUE } }
+        val hl = Array(rCount) { r ->
+            BooleanArray(cCount) { c ->
+                isCellHighlighted(originalBitmap, colCenters[c], rowCenters[r], sampleRadius)
+            }
+        }
 
         for (cell in filtered) {
             val r = nearestIndex(rowCenters, cell.cy)
@@ -178,8 +309,20 @@ object GridSolver {
             }
         }
 
-        val rows = chars.map { String(it) }
-        return ParsedGrid(rows, rowCenters, colCenters)
+        return ParsedGrid(chars.map { String(it) }, hl, rowCenters, colCenters)
+    }
+
+    private fun countUnhighlightedOnPath(hl: Array<BooleanArray>, r1: Int, c1: Int, r2: Int, c2: Int): Int {
+        val dr = (r2 - r1).coerceIn(-1, 1)
+        val dc = (c2 - c1).coerceIn(-1, 1)
+        val steps = maxOf(abs(r2 - r1), abs(c2 - c1))
+        var clean = 0
+        for (k in 0..steps) {
+            val r = r1 + dr * k
+            val c = c1 + dc * k
+            if (r in hl.indices && c in hl[r].indices && !hl[r][c]) clean++
+        }
+        return clean
     }
 
     fun computeMoves(
@@ -188,7 +331,7 @@ object GridSolver {
         screenW: Int,
         screenH: Int,
         swipeCounts: MutableMap<String, Int>,
-        maxAttemptsPerCoord: Int = 2
+        maxAttemptsPerCoord: Int = 1
     ): List<SwipeMove> {
         val gemRows = puzzle.gridRows
         val gemValid = gemRows.size >= 4
@@ -205,7 +348,6 @@ object GridSolver {
             }
         } else emptyList()
 
-        // Decide coordinate mapping for OCR grid vs Gemini grid
         fun coordsFor(rCount: Int, cCount: Int): Pair<List<Float>, List<Float>> {
             return when {
                 ocrGrid.isValid && ocrGrid.rowCenters.size == rCount && ocrGrid.colCenters.size == cCount ->
@@ -243,38 +385,42 @@ object GridSolver {
                 .sortedByDescending { it.length }
 
             val isAmbiguous = entry.contains('|')
-            val maxHitsForEntry = if (isAmbiguous) 3 else 1
+            val maxHitsForEntry = if (isAmbiguous) 4 else 1
             var hitsAdded = 0
 
             for (word in candidates) {
                 var hit: IntArray? = null
                 var usedCoords: Pair<List<Float>, List<Float>>? = null
+                var usedHl: Array<BooleanArray>? = null
 
-                // 1. Exact in OCR grid
                 if (ocrGrid.isValid) {
-                    hit = findWord(word, ocrGrid.rows, maxDiff = 0, maxWild = 0)
-                    if (hit != null) usedCoords = ocrCoords
+                    hit = findWord(word, ocrGrid.rows, ocrGrid.highlighted, maxDiff = 0, maxWild = 0)
+                    if (hit != null) { usedCoords = ocrCoords; usedHl = ocrGrid.highlighted }
                 }
-                // 2. Exact in Gemini grid
                 if (hit == null && normGem.isNotEmpty()) {
-                    hit = findWord(word, normGem, maxDiff = 0, maxWild = 0)
-                    if (hit != null) usedCoords = gemCoords
+                    val hlMask = if (ocrGrid.isValid && ocrGrid.rows.size == normGem.size && ocrGrid.colCenters.size == normGem[0].length) ocrGrid.highlighted else null
+                    hit = findWord(word, normGem, hlMask, maxDiff = 0, maxWild = 0)
+                    if (hit != null) { usedCoords = gemCoords; usedHl = hlMask }
                 }
-                // 3. Fuzzy in OCR grid (allows '?' wildcards + 1-2 OCR slips)
                 if (hit == null && ocrGrid.isValid) {
                     val md = when { word.length >= 7 -> 2; word.length >= 4 -> 1; else -> 0 }
                     val mw = when { word.length >= 6 -> 2; word.length >= 3 -> 1; else -> 0 }
-                    hit = findWord(word, ocrGrid.rows, maxDiff = md, maxWild = mw)
-                    if (hit != null) usedCoords = ocrCoords
+                    hit = findWord(word, ocrGrid.rows, ocrGrid.highlighted, maxDiff = md, maxWild = mw)
+                    if (hit != null) { usedCoords = ocrCoords; usedHl = ocrGrid.highlighted }
                 }
-                // 4. Fuzzy in Gemini grid
                 if (hit == null && normGem.isNotEmpty() && word.length >= 4) {
                     val md = if (word.length >= 7) 2 else 1
-                    hit = findWord(word, normGem, maxDiff = md, maxWild = 1)
-                    if (hit != null) usedCoords = gemCoords
+                    val hlMask = if (ocrGrid.isValid && ocrGrid.rows.size == normGem.size && ocrGrid.colCenters.size == normGem[0].length) ocrGrid.highlighted else null
+                    hit = findWord(word, normGem, hlMask, maxDiff = md, maxWild = 1)
+                    if (hit != null) { usedCoords = gemCoords; usedHl = hlMask }
                 }
 
                 if (hit != null && usedCoords != null) {
+                    // SKIP if every single cell on this path is already highlighted (solved)!
+                    if (usedHl != null && countUnhighlightedOnPath(usedHl, hit[0], hit[1], hit[2], hit[3]) == 0) {
+                        continue
+                    }
+
                     val key = "${hit[0]},${hit[1]}->${hit[2]},${hit[3]}"
                     val prev = swipeCounts[key] ?: 0
                     if (prev < maxAttemptsPerCoord && addedThisBatch.add(key)) {
@@ -288,21 +434,73 @@ object GridSolver {
                                 y2 = usedCoords.first[hit[2]]
                             )
                         )
+                        hitsAdded++
+                        if (hitsAdded >= maxHitsForEntry) break
                     }
-                    hitsAdded++
-                    if (hitsAdded >= maxHitsForEntry) break
                 }
             }
         }
         return moves
     }
 
-    private fun findWord(word: String, grid: List<String>, maxDiff: Int, maxWild: Int): IntArray? {
+    /**
+     * Generates a targeted sweep batch strictly touching unhighlighted cells (last-resort fallback when stuck).
+     */
+    fun generateUnhighlightedSweep(
+        ocrGrid: ParsedGrid,
+        alreadyTried: MutableSet<String>,
+        batchSize: Int = 36
+    ): List<SwipeMove> {
+        if (!ocrGrid.isValid) return emptyList()
+        val rCount = ocrGrid.rows.size
+        val cCount = ocrGrid.colCenters.size
+        val maxDim = maxOf(rCount, cCount)
+        val lengths = listOf(6, 5, 7, 4, 8, 9, 3).filter { it <= maxDim }
+        val out = mutableListOf<SwipeMove>()
+
+        for (len in lengths) {
+            for (d in DIRS) {
+                for (r in 0 until rCount) {
+                    val er = r + d[0] * (len - 1)
+                    if (er !in 0 until rCount) continue
+                    for (c in 0 until cCount) {
+                        val ec = c + d[1] * (len - 1)
+                        if (ec !in 0 until cCount) continue
+                        val key = "SW_$r,$c->$er,$ec"
+                        if (key in alreadyTried) continue
+                        val clean = countUnhighlightedOnPath(ocrGrid.highlighted, r, c, er, ec)
+                        if (clean < maxOf(1, len / 2)) continue
+                        if (alreadyTried.add(key)) {
+                            out.add(
+                                SwipeMove(
+                                    word = "SW_$len",
+                                    x1 = ocrGrid.colCenters[c],
+                                    y1 = ocrGrid.rowCenters[r],
+                                    x2 = ocrGrid.colCenters[ec],
+                                    y2 = ocrGrid.rowCenters[er]
+                                )
+                            )
+                            if (out.size >= batchSize) return out
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun findWord(
+        word: String,
+        grid: List<String>,
+        hl: Array<BooleanArray>?,
+        maxDiff: Int,
+        maxWild: Int
+    ): IntArray? {
         val rCount = grid.size
         val cCount = grid[0].length
         val len = word.length
         var best: IntArray? = null
-        var bestPenalty = Double.MAX_VALUE
+        var bestScore = Double.MAX_VALUE
 
         for (r in 0 until rCount) {
             for (c in 0 until cCount) {
@@ -314,8 +512,12 @@ object GridSolver {
                     var diffs = 0
                     var wilds = 0
                     var penalty = 0.0
+                    var allHighlighted = (hl != null)
                     for (k in 0 until len) {
-                        val gc = grid[r + d[0] * k][c + d[1] * k]
+                        val cr = r + d[0] * k
+                        val cc = c + d[1] * k
+                        if (hl != null && !hl[cr][cc]) allHighlighted = false
+                        val gc = grid[cr][cc]
                         val wc = word[k]
                         if (gc == '?') {
                             wilds++
@@ -329,10 +531,14 @@ object GridSolver {
                     }
                     val matched = len - diffs - wilds
                     val minMatched = if (len <= 3) 2 else (len - 2).coerceAtLeast(3)
-                    if (penalty < 999.0 && matched >= minMatched && penalty < bestPenalty) {
-                        bestPenalty = penalty
-                        best = intArrayOf(r, c, er, ec)
-                        if (penalty == 0.0) return best
+                    if (penalty < 999.0 && matched >= minMatched) {
+                        // Prefer unhighlighted occurrence if the same word appears twice!
+                        val score = penalty + if (allHighlighted) 50.0 else 0.0
+                        if (score < bestScore) {
+                            bestScore = score
+                            best = intArrayOf(r, c, er, ec)
+                            if (score == 0.0) return best
+                        }
                     }
                 }
             }

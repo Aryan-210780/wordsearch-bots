@@ -9,7 +9,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="18dp">
 
         <TextView
             android:layout_width="wrap_content"
@@ -23,15 +23,16 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v9.1 Token Saver • 1-Shot • 1-Tile Clue Crop (~70% Less Tokens) • 100% 1-Shot"
+            android:text="v11.0 OpenRouter + Gemini Pro"
             android:textColor="#2563EB"
             android:textSize="13sp"
             android:textStyle="bold" />
 
+        <!-- Status & Core Actions -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="16dp"
             android:background="#FFFFFF"
             android:elevation="2dp"
             android:orientation="vertical"
@@ -51,14 +52,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Gemini Keys: 0 saved"
+                android:text="Keys: 0 saved"
                 android:textColor="#475569"
                 android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnAccessibility"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="46dp"
                 android:layout_marginTop="12dp"
                 android:backgroundTint="#059669"
                 android:text="1. Accessibility ON Karo"
@@ -69,8 +70,8 @@
             <Button
                 android:id="@+id/btnCapture"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
                 android:backgroundTint="#2563EB"
                 android:text="2. Screen Capture Allow Karo (Android 10)"
                 android:textAllCaps="false"
@@ -80,8 +81,8 @@
             <Button
                 android:id="@+id/btnLaunchGame"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
                 android:backgroundTint="#0F172A"
                 android:text="3. Game Open Karo"
                 android:textAllCaps="false"
@@ -89,10 +90,240 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- AI Provider Selection -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
+            android:background="#FFFFFF"
+            android:elevation="2dp"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="AI Provider Mode"
+                android:textColor="#0F172A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/rgProvider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical">
+
+                <RadioButton
+                    android:id="@+id/rbAutoGem"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Auto: Gemini pehle, fail/429 par OpenRouter"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbAutoOr"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Auto: OpenRouter pehle, fail/429 par Gemini"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbGeminiOnly"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Gemini Only (Google AI Studio)"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbOrOnly"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="OpenRouter Only"
+                    android:textSize="13sp" />
+            </RadioGroup>
+        </LinearLayout>
+
+        <!-- OpenRouter AI Section -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="#FFFFFF"
+            android:elevation="2dp"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="OpenRouter AI (Multi-Key + Live Models)"
+                android:textColor="#7C3AED"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Har line me 1 sk-or-v1-... key paste karo."
+                android:textColor="#64748B"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etOrKeys"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="top|start"
+                android:hint="sk-or-v1-..."
+                android:inputType="textMultiLine"
+                android:maxLines="6"
+                android:minLines="3"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <CheckBox
+                    android:id="@+id/cbOrVision"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="true"
+                    android:text="Vision Only"
+                    android:textSize="12sp" />
+
+                <CheckBox
+                    android:id="@+id/cbOrFree"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="true"
+                    android:text="Free Only"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnFetchModels"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#7C3AED"
+                    android:text="Fetch Models"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnTestOr"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0284C7"
+                    android:text="Test OpenRouter"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvOrModelsStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Available models: Fetch Models dabao"
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Primary Model (1st call)"
+                android:textColor="#334155"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etOrModel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="google/gemma-3-27b-it:free"
+                    android:inputType="text"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnPickModel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:backgroundTint="#334155"
+                    android:text="Select"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Retry / Smart Model (optional, coin/stuck words)"
+                android:textColor="#334155"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etOrModelSmart"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="Optional (empty = same as primary)"
+                    android:inputType="text"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnPickModelSmart"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:backgroundTint="#334155"
+                    android:text="Select"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Gemini API Keys Section -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:background="#FFFFFF"
             android:elevation="2dp"
             android:orientation="vertical"
@@ -103,14 +334,14 @@
                 android:layout_height="wrap_content"
                 android:text="Gemini API Keys (Google AI Studio)"
                 android:textColor="#0F172A"
-                android:textSize="16sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Har line me 1 AIza... ya AQ.... key paste karo. 429 aane par app khud agli key aur model par switch karega."
+                android:text="Har line me 1 AIza... ya AQ.... key paste karo."
                 android:textColor="#64748B"
                 android:textSize="12sp" />
 
@@ -118,47 +349,49 @@
                 android:id="@+id/etApiKeys"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:gravity="top|start"
                 android:hint="AIzaSy...\nAQ.Ab8..."
                 android:inputType="textMultiLine"
-                android:minLines="4"
-                android:maxLines="8"
+                android:maxLines="6"
+                android:minLines="3"
                 android:textSize="12sp" />
 
-            <LinearLayout
+            <Button
+                android:id="@+id/btnTestKey"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
+                android:layout_height="40dp"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#0284C7"
+                android:text="Test Gemini Key"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
 
-                <Button
-                    android:id="@+id/btnTestKey"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_weight="1"
-                    android:layout_marginEnd="6dp"
-                    android:backgroundTint="#0284C7"
-                    android:text="Test Key"
-                    android:textAllCaps="false"
-                    android:textColor="#FFFFFF" />
-
-                <Button
-                    android:id="@+id/btnSave"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_weight="1"
-                    android:layout_marginStart="6dp"
-                    android:backgroundTint="#0F172A"
-                    android:text="Save Settings"
-                    android:textAllCaps="false"
-                    android:textColor="#FFFFFF" />
-            </LinearLayout>
+        <!-- General Settings -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="20dp"
+            android:background="#FFFFFF"
+            android:elevation="2dp"
+            android:orientation="vertical"
+            android:padding="16dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:text="Game Settings"
+                android:textColor="#0F172A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
                 android:text="Game Package Name"
                 android:textColor="#334155"
                 android:textSize="12sp" />
@@ -169,7 +402,7 @@
                 android:layout_height="wrap_content"
                 android:inputType="text"
                 android:text="in.playsimple.wordsearch"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="wrap_content"
@@ -185,13 +418,13 @@
                 android:layout_height="wrap_content"
                 android:inputType="number"
                 android:text="5"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
             <CheckBox
                 android:id="@+id/cbTurbo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:checked="true"
                 android:text="Fast Swipe Mode (distance-scaled)"
                 android:textColor="#0F172A"
@@ -201,11 +434,22 @@
                 android:id="@+id/cbAutoRestart"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="2dp"
                 android:checked="true"
-                android:text="Level complete par game close-reopen karo (ad skip)"
+                android:text="Level complete par Force-Stop &amp; reopen karo (ad skip)"
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnSave"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="14dp"
+                android:backgroundTint="#059669"
+                android:text="Save All Settings"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
         </LinearLayout>
 
     </LinearLayout>
