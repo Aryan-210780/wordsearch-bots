@@ -22,6 +22,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.random.Random
 
 class BotAccessibilityService : AccessibilityService() {
@@ -38,8 +39,12 @@ class BotAccessibilityService : AccessibilityService() {
     private var solvedLevels = 0
     private var emptyRetries = 0
     private var errorRetries = 0
+    private var apiCallsInLevel = 0
+    private var postSwipeChecks = 0
+    private var levelSettled = false
+    private var nonGridTries = 0
     private var lastActivityMs = 0L
-    private val swipedInLevel = mutableSetOf<String>()
+    private val swipeCounts = mutableMapOf<String, Int>()
 
     private val watchdog = object : Runnable {
         override fun run() {
@@ -177,7 +182,11 @@ class BotAccessibilityService : AccessibilityService() {
     private fun resetLevel() {
         emptyRetries = 0
         errorRetries = 0
-        swipedInLevel.clear()
+        apiCallsInLevel = 0
+        postSwipeChecks = 0
+        levelSettled = false
+        nonGridTries = 0
+        swipeCounts.clear()
     }
 
     private fun startBot() {
@@ -277,97 +286,208 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun handleScreenshot(bitmap: Bitmap) {
         val (w, h) = screenSize()
-        val jpeg = try {
-            GeminiClient.compressToJpeg(bitmap, 960, 82)
+        updateButtonText(if (postSwipeChecks > 0) "■ VERIFY..." else "■ SCAN...")
+        lastActivityMs = System.currentTimeMillis()
+
+        // Step 1: Fast local ML Kit OCR on cleaned B&W grid (~150ms) for exact letters & pixel centers
+        val cleaned = try {
+            GridSolver.cleanBitmapForOcr(bitmap)
         } catch (_: Throwable) {
-            bitmap.recycle()
+            bitmap
+        }
+        val cleanedImg = InputImage.fromBitmap(cleaned, 0)
+        recognizer.process(cleanedImg)
+            .addOnSuccessListener { visionText ->
+                val ocrGrid = GridSolver.extractParsedGrid(visionText, w, h)
+                if (cleaned !== bitmap && !cleaned.isRecycled) cleaned.recycle()
+
+                if (!ocrGrid.isValid) {
+                    // Grid not visible: scan ORIGINAL bitmap so white text on colored buttons (PLAY/NEXT/GREAT) is readable!
+                    handleNonGridOffline(bitmap, w, h)
+                    return@addOnSuccessListener
+                }
+
+                nonGridTries = 0
+
+                // Level just opened: wait 650ms once so fade-in animation finishes before 1-shot Gemini capture
+                if (!levelSettled && apiCallsInLevel == 0) {
+                    levelSettled = true
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    updateButtonText("■ READY...")
+                    isBusy = false
+                    scheduleNext(650)
+                    return@addOnSuccessListener
+                }
+
+                // After swiping a full batch, wait 1 extra beat so game finishes highlighting / celebration
+                if (postSwipeChecks == 1) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    postSwipeChecks = 2
+                    updateButtonText("■ VERIFY...")
+                    isBusy = false
+                    scheduleNext(950)
+                    return@addOnSuccessListener
+                }
+
+                postSwipeChecks = 0
+                sendToGemini(bitmap, ocrGrid, w, h)
+            }
+            .addOnFailureListener {
+                if (cleaned !== bitmap && !cleaned.isRecycled) cleaned.recycle()
+                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+            }
+    }
+
+    private fun handleNonGridOffline(bitmap: Bitmap, w: Int, h: Int) {
+        val origImg = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(origImg)
+            .addOnSuccessListener { origText ->
+                if (!isRunning) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    isBusy = false
+                    return@addOnSuccessListener
+                }
+
+                if (GridSolver.isLevelComplete(origText, h) && swipeCounts.isNotEmpty()) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    finishLevel()
+                    return@addOnSuccessListener
+                }
+
+                val btn = GridSolver.findActionButton(origText, h)
+                if (btn != null && postSwipeChecks == 0) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    updateButtonText("■ TAP")
+                    tap(btn.x, btn.y) {
+                        isBusy = false
+                        scheduleNext(1500)
+                    }
+                    return@addOnSuccessListener
+                }
+
+                // After swiping a full batch, if grid disappeared, level is complete!
+                if (postSwipeChecks > 0 && swipeCounts.isNotEmpty()) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    postSwipeChecks++
+                    if (postSwipeChecks >= 2) {
+                        finishLevel()
+                    } else {
+                        updateButtonText("■ DONE?")
+                        isBusy = false
+                        scheduleNext(800)
+                    }
+                    return@addOnSuccessListener
+                }
+
+                // Still loading splash screen / transition: wait before wasting a Gemini call
+                nonGridTries++
+                if (nonGridTries <= 2) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    updateButtonText("■ LOAD...")
+                    isBusy = false
+                    scheduleNext(1400)
+                    return@addOnSuccessListener
+                }
+
+                // After 2 waits, ask Gemini if a custom popup/X button is blocking
+                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+            }
+            .addOnFailureListener {
+                sendToGemini(bitmap, ParsedGrid(emptyList(), emptyList(), emptyList()), w, h)
+            }
+    }
+
+    private fun sendToGemini(bitmap: Bitmap, ocrGrid: ParsedGrid, w: Int, h: Int) {
+        if (!isRunning) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            isBusy = false
+            return
+        }
+
+        // Token Saver: if OCR grid is clean (<=1 '?') on the 1st call, send ONLY the top clue strip (<=768px = 1 vision tile!)
+        val unknownCount = if (ocrGrid.isValid) ocrGrid.rows.sumOf { r -> r.count { it == '?' } } else 999
+        val useClueOnly = ocrGrid.isValid && unknownCount <= 1 && apiCallsInLevel == 0
+
+        val topFrac = if (ocrGrid.isValid) 0.11f else 0f
+        val botFrac = when {
+            useClueOnly -> {
+                val rStep = if (ocrGrid.rowCenters.size >= 2) {
+                    (ocrGrid.rowCenters.last() - ocrGrid.rowCenters.first()) / (ocrGrid.rowCenters.size - 1)
+                } else h * 0.06f
+                ((ocrGrid.rowCenters.first() - rStep * 0.65f) / h).coerceIn(0.24f, 0.36f)
+            }
+            ocrGrid.isValid -> 0.84f
+            else -> 1f
+        }
+        val maxSide = when {
+            useClueOnly -> 768
+            apiCallsInLevel == 0 -> 1024
+            else -> 1280
+        }
+        val quality = if (useClueOnly) 86 else 85
+
+        val jpeg = try {
+            GeminiClient.compressCropToJpeg(bitmap, topFrac, botFrac, maxSide, quality)
+        } catch (_: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
             isBusy = false
             scheduleNext(1500)
             return
         }
+        if (!bitmap.isRecycled) bitmap.recycle()
 
-        updateButtonText("■ GEMINI...")
+        apiCallsInLevel++
+        updateButtonText(if (useClueOnly) "■ AI #$apiCallsInLevel (LITE)" else "■ AI #$apiCallsInLevel...")
         lastActivityMs = System.currentTimeMillis()
 
         Thread {
-            val outcome = GeminiClient.querySync(this, jpeg)
+            val outcome = GeminiClient.querySync(this, jpeg, if (ocrGrid.isValid) ocrGrid.rows else null, useClueOnly)
             handler.post {
                 lastActivityMs = System.currentTimeMillis()
                 if (!isRunning) {
-                    if (!bitmap.isRecycled) bitmap.recycle()
                     isBusy = false
                     return@post
                 }
 
                 when (outcome) {
-                    is GeminiOutcome.NoKeys -> {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                        stopBot("▶ NO KEY")
-                    }
+                    is GeminiOutcome.NoKeys -> stopBot("▶ NO KEY")
                     is GeminiOutcome.RateLimited -> {
-                        if (!bitmap.isRecycled) bitmap.recycle()
                         updateButtonText("■ 429 ${outcome.retrySec}s")
                         isBusy = false
                         scheduleNext(outcome.retrySec * 1000L)
                     }
                     is GeminiOutcome.Error -> {
-                        if (!bitmap.isRecycled) bitmap.recycle()
                         errorRetries++
                         updateButtonText("■ ERR ($errorRetries)")
                         isBusy = false
-                        scheduleNext(if (errorRetries <= 3) 2500L else 6000L)
+                        scheduleNext(if (errorRetries <= 3) 2200L else 5500L)
                     }
                     is GeminiOutcome.Success -> {
                         errorRetries = 0
                         val puzzle = outcome.puzzle
                         when (puzzle.status) {
-                            "COMPLETE" -> {
-                                if (!bitmap.isRecycled) bitmap.recycle()
-                                solvedLevels++
-                                resetLevel()
-                                updateButtonText("■ DONE ($solvedLevels)")
-                                if (autoRestart()) {
-                                    handler.postDelayed({ closeAndReopenGame() }, 900)
-                                } else {
-                                    // Tap center-bottom area or wait for NEXT button
-                                    isBusy = false
-                                    scheduleNext(2000)
-                                }
-                            }
+                            "COMPLETE" -> finishLevel()
                             "BUTTON" -> {
-                                if (!bitmap.isRecycled) bitmap.recycle()
                                 val b = puzzle.btn
                                 if (b != null) {
+                                    val tapY = (topFrac + b[0] * (botFrac - topFrac)) * h
+                                    val tapX = b[1] * w
                                     updateButtonText("■ TAP")
-                                    tap(b[1] * w, b[0] * h) {
+                                    tap(tapX, tapY) {
                                         isBusy = false
-                                        scheduleNext(1800)
+                                        scheduleNext(1600)
                                     }
                                 } else {
                                     isBusy = false
-                                    scheduleNext(1500)
+                                    scheduleNext(1400)
                                 }
                             }
                             "WAIT" -> {
-                                if (!bitmap.isRecycled) bitmap.recycle()
                                 updateButtonText("■ WAIT...")
                                 isBusy = false
-                                scheduleNext(2000)
+                                scheduleNext(1800)
                             }
-                            else -> {
-                                // PUZZLE: calibrate exact pixel centers with ML Kit (fast, offline)
-                                val image = InputImage.fromBitmap(bitmap, 0)
-                                recognizer.process(image)
-                                    .addOnSuccessListener { visionText ->
-                                        val centers = GridSolver.extractGridCenters(visionText, w, h)
-                                        if (!bitmap.isRecycled) bitmap.recycle()
-                                        dispatchPuzzleMoves(puzzle, centers, w, h)
-                                    }
-                                    .addOnFailureListener {
-                                        if (!bitmap.isRecycled) bitmap.recycle()
-                                        dispatchPuzzleMoves(puzzle, GridCenters(emptyList(), emptyList()), w, h)
-                                    }
-                            }
+                            else -> dispatchPuzzleMoves(puzzle, ocrGrid, w, h)
                         }
                     }
                 }
@@ -375,44 +495,48 @@ class BotAccessibilityService : AccessibilityService() {
         }.start()
     }
 
-    private fun dispatchPuzzleMoves(puzzle: GeminiPuzzle, centers: GridCenters, w: Int, h: Int) {
+    private fun finishLevel() {
+        solvedLevels++
+        val calls = apiCallsInLevel
+        resetLevel()
+        updateButtonText("■ DONE ($solvedLevels)")
+        if (autoRestart()) {
+            handler.postDelayed({ closeAndReopenGame() }, 700)
+        } else {
+            isBusy = false
+            scheduleNext(1500)
+        }
+    }
+
+    private fun dispatchPuzzleMoves(puzzle: GeminiPuzzle, ocrGrid: ParsedGrid, w: Int, h: Int) {
         if (!isRunning) {
             isBusy = false
             return
         }
-        val moves = GridSolver.computeMoves(puzzle, centers, w, h, swipedInLevel)
+        val moves = GridSolver.computeMoves(puzzle, ocrGrid, w, h, swipeCounts, maxAttemptsPerCoord = 2)
         if (moves.isNotEmpty()) {
             emptyRetries = 0
-            updateButtonText("■ ${moves.size}W ($solvedLevels)")
+            val tokTag = if (puzzle.tokens > 0) " • ${puzzle.tokens}t" else ""
+            updateButtonText("■ ${moves.size}W$tokTag")
             executeMoves(moves, 0)
             return
         }
 
-        // If Gemini returned 0 unsolved words and we already swiped, level is done
-        if (puzzle.words.isEmpty() && swipedInLevel.isNotEmpty()) {
-            solvedLevels++
-            resetLevel()
-            updateButtonText("■ DONE ($solvedLevels)")
-            if (autoRestart()) {
-                handler.postDelayed({ closeAndReopenGame() }, 900)
-            } else {
-                isBusy = false
-                scheduleNext(2000)
-            }
+        if (puzzle.words.isEmpty() && swipeCounts.isNotEmpty()) {
+            finishLevel()
             return
         }
 
-        // Otherwise clear swiped cache once in case a swipe didn't register
         emptyRetries++
-        if (emptyRetries == 1 && swipedInLevel.isNotEmpty()) {
-            swipedInLevel.clear()
+        if (emptyRetries == 1 && swipeCounts.isNotEmpty()) {
+            swipeCounts.clear()
             updateButtonText("■ RE-SWIPE")
             isBusy = false
-            scheduleNext(1200)
+            scheduleNext(900)
         } else {
             updateButtonText("■ RE-SCAN")
             isBusy = false
-            scheduleNext(2500)
+            scheduleNext(2000)
         }
     }
 
@@ -423,15 +547,21 @@ class BotAccessibilityService : AccessibilityService() {
         }
         lastActivityMs = System.currentTimeMillis()
         if (index >= moves.size) {
+            postSwipeChecks = 1
             isBusy = false
             updateButtonText("■ CHECK...")
-            scheduleNext(if (isTurbo()) 1200L else 1800L)
+            scheduleNext(if (isTurbo()) 1000L else 1500L)
             return
         }
         val m = moves[index]
-        val dur = if (isTurbo()) 130L + Random.nextLong(-15, 25) else 260L + Random.nextLong(-30, 50)
-        val gap = if (isTurbo()) 110L else 260L
-        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(100L)) {
+        val dist = hypot((m.x2 - m.x1).toDouble(), (m.y2 - m.y1).toDouble())
+        val dur = if (isTurbo()) {
+            (150.0 + dist * 0.22).toLong().coerceIn(160L, 340L) + Random.nextLong(-10, 15)
+        } else {
+            (220.0 + dist * 0.30).toLong().coerceIn(220L, 440L) + Random.nextLong(-20, 30)
+        }
+        val gap = if (isTurbo()) 120L else 220L
+        swipe(m.x1, m.y1, m.x2, m.y2, dur.coerceAtLeast(140L)) {
             handler.postDelayed({ executeMoves(moves, index + 1) }, gap)
         }
     }

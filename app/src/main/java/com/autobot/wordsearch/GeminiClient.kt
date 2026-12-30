@@ -16,7 +16,8 @@ data class GeminiPuzzle(
     val words: List<String>,
     val gridRows: List<String>,
     val box: FloatArray? = null, // [top, left, bottom, right] normalized 0..1
-    val btn: FloatArray? = null  // [y, x] normalized 0..1
+    val btn: FloatArray? = null, // [y, x] normalized 0..1
+    val tokens: Int = 0
 )
 
 sealed class GeminiOutcome {
@@ -37,27 +38,33 @@ object GeminiClient {
         "gemini-2.5-flash"
     )
 
-    private const val PROMPT =
-        "You are an expert Word Search Explorer solver. Analyze this Android screenshot and return ONLY valid JSON.\n" +
-        "JSON schema:\n" +
-        "{\n" +
-        "  \"status\": \"PUZZLE\" | \"COMPLETE\" | \"BUTTON\" | \"WAIT\",\n" +
-        "  \"btn\": [y, x],\n" +
-        "  \"w\": [\"WORD1\", \"ALT1|ALT2\"],\n" +
-        "  \"g\": [\"ROW1\", \"ROW2\"],\n" +
-        "  \"box\": [top, left, bottom, right]\n" +
-        "}\n" +
-        "Rules:\n" +
-        "1. If the screen shows a letter grid puzzle, set status=\"PUZZLE\".\n" +
-        "   - \"g\": array of grid rows, each an uppercase A-Z string with NO spaces. Every row MUST have the exact same length. Ignore colored highlight bars and read the black letters underneath.\n" +
-        "   - \"box\": tight bounding box [top, left, bottom, right] of the letter grid normalized 0 to 1000.\n" +
-        "   - \"w\": array of UNSOLVED target words to find.\n" +
-        "     * For text word banks: SKIP faded/greyed/already-solved words. Include only dark unsolved words.\n" +
-        "     * For photo/icon clues (like animals/objects): skip faded icons; for each active icon return 1 to 4 likely uppercase English names separated by \"|\" (e.g. \"BOXER|DOG\").\n" +
-        "     * For hidden gold-coin mystery words: count the coins for each hidden word's exact length, read the theme title banner, and return the matching hidden English words you can verify exist in the grid \"g\" (or pipe-separated candidates).\n" +
-        "2. If the screen shows a level-complete celebration (GREAT, AWESOME, WELL DONE, LEVEL COMPLETE, etc.) with no active puzzle grid, set status=\"COMPLETE\".\n" +
-        "3. If a popup, ad close button (X), or action button (PLAY, NEXT, CONTINUE, COLLECT, CLAIM, NO THANKS, SKIP, OK) is blocking, set status=\"BUTTON\" and \"btn\": [y, x] center normalized 0 to 1000.\n" +
-        "4. Otherwise (loading screen, animation), set status=\"WAIT\"."
+    private fun buildPrompt(ocrRows: List<String>?, clueOnly: Boolean): String {
+        val gridBlock = if (!ocrRows.isNullOrEmpty()) {
+            "GRID(${ocrRows.size}x${ocrRows[0].length}):\n" + ocrRows.joinToString("\n") + "\n"
+        } else ""
+
+        return if (clueOnly && !ocrRows.isNullOrEmpty()) {
+            gridBlock +
+                "Image shows ONLY the top clue panel of Word Search Explorer. Return ONLY JSON: {\"status\":\"PUZZLE\",\"w\":[\"...\"]}\n" +
+                "Rules: List ALL unsolved clues in ONE shot (skip faded/greyed text or icons).\n" +
+                "- Text: exact dark uppercase words.\n" +
+                "- Icons/photos: 3-5 likely uppercase names per active icon joined by '|'.\n" +
+                "- Gold-coin hidden words: count coins for exact length, use banner theme, verify inside GRID (8 straight dirs), give 2-4 verified matches joined by '|'.\n" +
+                "Do NOT output g, box, btn, or explanations."
+        } else {
+            gridBlock +
+                "Word Search Explorer solver. Return ONLY JSON: {\"status\":\"PUZZLE|COMPLETE|BUTTON|WAIT\",\"btn\":[y,x],\"w\":[...],\"g\":[...],\"box\":[t,l,b,r]}\n" +
+                "- PUZZLE: list ALL unsolved clues in w (skip faded). Text: dark words. Icons: 3-5 names/icon joined by '|'. Coins: count exact length, use theme, verify in grid (8 dirs), 2-4 matches joined by '|'. " +
+                (if (!ocrRows.isNullOrEmpty()) {
+                    "Omit g/box unless GRID has OCR errors (then full uppercase A-Z rows, equal length).\n"
+                } else {
+                    "g: all grid rows uppercase A-Z, equal length, no spaces (ignore highlights). box: grid [t,l,b,r] 0..1000.\n"
+                }) +
+                "- COMPLETE: celebration screen, no grid.\n" +
+                "- BUTTON: blocking popup/X/PLAY/NEXT/SKIP/NO THANKS, btn [y,x] 0..1000.\n" +
+                "- WAIT: loading/animation."
+        }
+    }
 
     fun parseKeys(raw: String): List<String> {
         return raw.split(Regex("[\\r\\n,\\s]+"))
@@ -66,44 +73,60 @@ object GeminiClient {
             .distinct()
     }
 
-    private fun endpointsFor(key: String, model: String): List<Pair<String, String>> {
-        val aiStudio = "AIStudio" to "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-        val vertex = "Vertex" to "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent"
-        return if (key.startsWith("AQ.")) listOf(aiStudio, vertex) else listOf(aiStudio)
-    }
-
     fun getKeys(context: Context): List<String> {
         val raw = context.getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
             .getString("gemini_keys", "") ?: ""
         return parseKeys(raw)
     }
 
-    fun compressToJpeg(src: Bitmap, maxSide: Int = 960, quality: Int = 82): ByteArray {
+    private fun endpointsFor(key: String, model: String): List<Pair<String, String>> {
+        val aiStudio = "AIStudio" to "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        val vertex = "Vertex" to "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent"
+        return if (key.startsWith("AQ.")) listOf(aiStudio, vertex) else listOf(aiStudio)
+    }
+
+    fun compressCropToJpeg(
+        src: Bitmap,
+        topFrac: Float = 0f,
+        bottomFrac: Float = 1f,
+        maxSide: Int = 1280,
+        quality: Int = 85
+    ): ByteArray {
         val w = src.width
         val h = src.height
-        val scale = minOf(1f, maxSide.toFloat() / maxOf(w, h).toFloat())
+        val y0 = (h * topFrac).toInt().coerceIn(0, h - 1)
+        val y1 = (h * bottomFrac).toInt().coerceIn(y0 + 1, h)
+        val cropH = y1 - y0
+        val cropped = if (y0 > 0 || y1 < h) Bitmap.createBitmap(src, 0, y0, w, cropH) else src
+
+        val cw = cropped.width
+        val ch = cropped.height
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(cw, ch).toFloat())
         val target = if (scale < 0.99f) {
             Bitmap.createScaledBitmap(
-                src,
-                (w * scale).toInt().coerceAtLeast(1),
-                (h * scale).toInt().coerceAtLeast(1),
+                cropped,
+                (cw * scale).toInt().coerceAtLeast(1),
+                (ch * scale).toInt().coerceAtLeast(1),
                 true
             )
         } else {
-            src
+            cropped
         }
         val baos = ByteArrayOutputStream()
         target.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-        if (target !== src && !target.isRecycled) target.recycle()
+        if (target !== cropped && target !== src && !target.isRecycled) target.recycle()
+        if (cropped !== src && !cropped.isRecycled) cropped.recycle()
         return baos.toByteArray()
     }
 
-    fun querySync(context: Context, jpegBytes: ByteArray): GeminiOutcome {
+    fun querySync(context: Context, jpegBytes: ByteArray, ocrRows: List<String>? = null, clueOnly: Boolean = false): GeminiOutcome {
         val prefs = context.getSharedPreferences("bot_prefs", Context.MODE_PRIVATE)
         val keys = parseKeys(prefs.getString("gemini_keys", "") ?: "")
         if (keys.isEmpty()) return GeminiOutcome.NoKeys
 
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val prompt = buildPrompt(ocrRows, clueOnly)
+        val maxOut = if (clueOnly) 280 else 600
         val now = System.currentTimeMillis()
         val startIdx = (prefs.getInt("gemini_key_idx", 0) % keys.size).coerceAtLeast(0)
 
@@ -119,12 +142,12 @@ object GeminiClient {
                     val tag = "$key|$model|$epName"
                     val readyAt = cooldowns[tag] ?: 0L
                     if (readyAt > now) {
-                        sawRateLimit = true
+                        if (readyAt - now <= 120_000L) sawRateLimit = true
                         if (readyAt < soonestReady) soonestReady = readyAt
                         continue
                     }
                     try {
-                        val puzzle = callGemini(epUrl, key, b64)
+                        val puzzle = callGemini(epUrl, key, prompt, b64, maxOut)
                         if (puzzle != null) {
                             prefs.edit().putInt("gemini_key_idx", (idx + 1) % keys.size).apply()
                             return GeminiOutcome.Success(puzzle)
@@ -143,7 +166,13 @@ object GeminiClient {
                                 cooldowns[tag] = System.currentTimeMillis() + 3_600_000L
                                 lastError = "Model 404"
                             }
-                            400, 401, 403 -> {
+                            403 -> {
+                                // Vertex billing-off 403 shouldn't waste time every 5 minutes
+                                val cd = if (epName == "Vertex") 86_400_000L else 300_000L
+                                cooldowns[tag] = System.currentTimeMillis() + cd
+                                lastError = "$epName err 403"
+                            }
+                            400, 401 -> {
                                 cooldowns[tag] = System.currentTimeMillis() + 300_000L
                                 lastError = "$epName err ${e.code}"
                             }
@@ -195,12 +224,12 @@ object GeminiClient {
 
     private class HttpErr(val code: Int, val detail: String) : Exception("HTTP $code: $detail")
 
-    private fun callGemini(endpointUrl: String, apiKey: String, b64: String): GeminiPuzzle? {
+    private fun callGemini(endpointUrl: String, apiKey: String, prompt: String, b64: String, maxOut: Int): GeminiPuzzle? {
         val url = URL(endpointUrl)
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", JSONArray()
-                    .put(JSONObject().put("text", PROMPT))
+                    .put(JSONObject().put("text", prompt))
                     .put(JSONObject().put("inlineData", JSONObject().apply {
                         put("mimeType", "image/jpeg")
                         put("data", b64)
@@ -210,17 +239,19 @@ object GeminiClient {
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0)
                 put("responseMimeType", "application/json")
+                put("maxOutputTokens", maxOut)
             })
         }
         val body = postJson(url, payload.toString(), 22_000, apiKey)
         val root = JSONObject(body)
+        val totalTokens = root.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
         val text = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
             ?.optJSONObject(0)
             ?.optString("text", "") ?: return null
-        return parsePuzzleJson(text)
+        return parsePuzzleJson(text)?.copy(tokens = totalTokens)
     }
 
     private fun extractErrorMessage(resp: String): String {
